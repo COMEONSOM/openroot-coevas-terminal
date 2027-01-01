@@ -1,0 +1,105 @@
+/* ============================================================
+   Coevas Terminal — Centralized Design Token Layer
+   Aligned with Openroot Systems / Project Mehek Design System
+   ============================================================ */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Core Surfaces */
+  --color-app-background: #101319;
+  --color-sidebar-background: #101319;
+  --color-panel-background: #151a23;
+  --color-surface: #151a23;
+  --color-surface-secondary: #1c222e;
+  --color-surface-hover: #252d3d;
+  --color-input-background: #101319;
+
+  /* Typography Colors */
+  --color-text-primary: #ffffff;
+  --color-text-secondary: #d8e0eb;
+  --color-text-muted: #9aa7b8;
+  --color-text-inverse: #101319;
+
+  /* Borders & Grid */
+  --color-border: rgba(255, 255, 255, 0.24);
+  --color-border-subtle: rgba(255, 255, 255, 0.12);
+  --color-divider: rgba(255, 255, 255, 0.12);
+  --color-scrollbar-thumb: rgba(255, 255, 255, 0.24);
+  --color-grid-line: rgba(255, 255, 255, 0.03);
+
+  /* Brand & Semantic Accents */
+  --color-accent: #4169e1;
+  --color-accent-hover: #3457c5;
+  --color-accent-muted: rgba(65, 105, 225, 0.16);
+  --color-accent-foreground: #ffffff;
+
+  --color-success: #35d3a1;
+  --color-warning: #ffc72c;
+  --color-danger: #ff6b4a;
+  --color-info: #7a63f5;
+
+  /* Surface States */
+  --color-system-message-bg: #22181b;
+  --color-code-bg: #101319;
+
+  /* Typography */
+  --font-sans: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", "Consolas", monospace;
+
+  /* Geometry */
+  --radius-none: 0px;
+  --grid-size: 26px;
+
+  /* Activity Console Semantic Tokens (follow active theme) */
+  --activity-text: var(--color-text-primary);
+  --activity-muted: var(--color-text-muted);
+  --activity-platform: var(--color-accent);
+  --activity-command: var(--color-accent);
+  --activity-info: var(--color-info);
+  --activity-success: var(--color-success);
+  --activity-warning: var(--color-warning);
+  --activity-error: var(--color-danger);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* Core Surfaces */
+  --color-app-background: #f4f6fa;
+  --color-sidebar-background: #eaeef6;
+  --color-panel-background: #ffffff;
+  --color-surface: #ffffff;
+  --color-surface-secondary: #e9eef7;
+  --color-surface-hover: #dce4f2;
+  --color-input-background: #ffffff;
+
+  /* Typography Colors */
+  --color-text-primary: #101319;
+  --color-text-secondary: #283244;
+  --color-text-muted: #526077;
+  --color-text-inverse: #ffffff;
+
+  /* Borders & Grid */
+  --color-border: #cbd5e1;
+  --color-border-subtle: #e2e8f0;
+  --color-divider: #e2e8f0;
+  --color-scrollbar-thumb: #cbd5e1;
+  --color-grid-line: rgba(16, 19, 25, 0.04);
+
+  /* Brand & Semantic Accents */
+  --color-accent: #3158d0;
+  --color-accent-hover: #2647b0;
+  --color-accent-muted: rgba(49, 88, 208, 0.12);
+  --color-accent-foreground: #ffffff;
+
+  --color-success: #0e8a62;
+  --color-warning: #b4690e;
+  --color-danger: #d03a24;
+  --color-info: #5b44d6;
+
+  /* Surface States */
+  --color-system-message-bg: #fdf0ee;
+  --color-code-bg: #f1f3f5;
+}

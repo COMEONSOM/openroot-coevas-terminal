@@ -1,0 +1,7 @@
+{
+  "identityName": "REPLACE_WITH_PARTNER_CENTER_IDENTITY_NAME",
+  "publisher": "CN=REPLACE_WITH_PARTNER_CENTER_PUBLISHER_ID",
+  "publisherDisplayName": "Openroot Systems",
+  "version": "1.5.0.0",
+  "processorArchitecture": "x64"
+}

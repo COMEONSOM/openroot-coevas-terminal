@@ -3,6 +3,8 @@
 // SSE-safe log sender — flush guaranteed
 // ======================================================
 
+import { redactSecrets } from "./cookieManager.js";
+
 export function sendLog(app, message) {
   const res = app.locals.logRes;
 
@@ -19,8 +21,8 @@ export function sendLog(app, message) {
       safeMessage = JSON.stringify(message);
     }
 
-    // Escape newlines — protects SSE data: format
-    safeMessage = safeMessage.replace(/\r?\n/g, "\\n");
+    // Redact any accidental secrets and escape newlines — protects SSE data: format
+    safeMessage = redactSecrets(safeMessage).replace(/\r?\n/g, "\\n");
 
     res.write(`data: ${safeMessage}\n\n`);
 

@@ -11,6 +11,7 @@ import https from "https";
 import http  from "http";
 import { spawn } from "child_process";
 import { sendLog } from "./utils/logStream.js";
+import { isSafeHttpUrl } from "./utils/validateUrl.js";
 
 /* ======================================================
    FILE NAMING
@@ -40,6 +41,9 @@ function fetchPage(pageUrl, redirectCount = 0) {
     let parsed;
     try { parsed = new URL(pageUrl); }
     catch { return reject(new Error("Invalid URL")); }
+    if (!isSafeHttpUrl(pageUrl)) {
+      return reject(new Error("Unsafe URL blocked"));
+    }
 
     const proto = parsed.protocol === "https:" ? https : http;
     const req = proto.request({
@@ -61,9 +65,11 @@ function fetchPage(pageUrl, redirectCount = 0) {
       },
     }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        const next = res.headers.location.startsWith("http")
-          ? res.headers.location
-          : `https://${parsed.hostname}${res.headers.location}`;
+        const next = new URL(res.headers.location, pageUrl).toString();
+        if (!isSafeHttpUrl(next)) {
+          res.resume();
+          return reject(new Error("Unsafe redirect URL blocked"));
+        }
         return fetchPage(next, redirectCount + 1).then(resolve).catch(reject);
       }
       if (res.statusCode !== 200)

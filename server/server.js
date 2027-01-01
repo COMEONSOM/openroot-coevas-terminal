@@ -22,11 +22,28 @@ import { downloadInstagram }   from "./instagram.js";
 import { downloadFacebook }    from "./facebook.js";
 import { downloadThreads }     from "./threads.js";
 import { handleTerabox }       from "./terabox.js";
-import { validateDownloadUrl } from "./utils/validateUrl.js";
+import { validateDownloadUrl, isSafeHttpUrl } from "./utils/validateUrl.js";
+import { buildSubmissionKey } from "../public/activityModel.js";
+import {
+  inspectCookieHealth,
+  inspectCookieStatusForUI,
+  parseCookieContent,
+  parseCookieFile,
+  readCookieMetadata,
+  redactSecrets,
+  serializeNetscapeCookies,
+  validateCookieContentForPlatform,
+  writeCookieMetadata,
+} from "./utils/cookieManager.js";
 import {
   spawnYtDlpProbe,
   spawnYtDlpProbeNoCookies
 }                              from "./utils/runYtDlp.js";
+import {
+  cleanupStaleCookieTempFiles,
+  isSecureStorageAvailable,
+  writeSecureCookieFile,
+} from "./utils/secureCookieStore.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname  = path.dirname(__filename);
@@ -44,8 +61,24 @@ if (!fs.existsSync(COOKIES_DIR)) {
   fs.mkdirSync(COOKIES_DIR, { recursive: true });
 }
 
-const COOKIES_FB_INSTA = path.join(COOKIES_DIR, "cookies_fbinsta.txt");
-const COOKIES_TERABOX  = path.join(COOKIES_DIR, "cookies_terabox.txt");
+function resolveCookiePath(baseName) {
+  const encName = baseName.replace(/\.txt$/i, ".enc");
+  const primaryEnc = path.join(COOKIES_DIR, encName);
+  if (fs.existsSync(primaryEnc)) return primaryEnc;
+  const primaryTxt = path.join(COOKIES_DIR, baseName);
+  if (fs.existsSync(primaryTxt)) return primaryTxt;
+  const devFallback = path.join(__dirname, baseName);
+  if (fs.existsSync(devFallback)) return devFallback;
+  return primaryEnc;
+}
+
+cleanupStaleCookieTempFiles();
+process.on("exit", cleanupStaleCookieTempFiles);
+
+const COOKIES_YOUTUBE  = resolveCookiePath("cookies_youtube.txt");
+const COOKIES_FB_INSTA = resolveCookiePath("cookies_fbinsta.txt");
+const COOKIES_TERABOX  = resolveCookiePath("cookies_terabox.txt");
+const COOKIE_META_PATH = path.join(COOKIES_DIR, "cookie_meta.json");
 
 console.log(`[Coevas]   Cookies dir  : ${COOKIES_DIR}`);
 console.log(`[Terabox]  Cookies      : ${fs.existsSync(COOKIES_TERABOX)  ? "found ✓" : "not found — unauthenticated mode"}`);
@@ -75,8 +108,48 @@ console.log(`[Coevas]   Update repo  : ${GITHUB_OWNER}/${GITHUB_REPO}`);
 /* ======================================================
    MIDDLEWARE
 ====================================================== */
-app.use(express.json({ limit: "4mb" }));
+app.use(express.json({ limit: "1mb" }));
 app.use(express.static(path.join(__dirname, "../public")));
+
+export function requireLocalOrigin(req, res, next) {
+  const host = String(req.headers.host || "").toLowerCase();
+  const origin = req.headers.origin ? String(req.headers.origin).toLowerCase() : null;
+  const referer = req.headers.referer ? String(req.headers.referer).toLowerCase() : null;
+
+  const isLocalHost = /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host);
+  if (!isLocalHost) {
+    return res.status(403).json({ ok: false, error: "Forbidden host" });
+  }
+
+  if (origin) {
+    try {
+      const o = new URL(origin);
+      if (!["localhost", "127.0.0.1"].includes(o.hostname)) {
+        return res.status(403).json({ ok: false, error: "Untrusted origin blocked" });
+      }
+    } catch {
+      return res.status(403).json({ ok: false, error: "Invalid origin blocked" });
+    }
+  }
+
+  if (referer && !origin) {
+    try {
+      const r = new URL(referer);
+      if (!["localhost", "127.0.0.1"].includes(r.hostname)) {
+        return res.status(403).json({ ok: false, error: "Untrusted referer blocked" });
+      }
+    } catch {
+      return res.status(403).json({ ok: false, error: "Invalid referer blocked" });
+    }
+  }
+
+  return next();
+}
+
+app.use("/cookies", requireLocalOrigin);
+app.use("/download", requireLocalOrigin);
+app.use("/cancel", requireLocalOrigin);
+app.use("/update", requireLocalOrigin);
 
 const limiter = rateLimit({ windowMs: 60 * 1000, max: 20 });
 app.use("/download",        limiter);
@@ -292,16 +365,21 @@ app.post("/update/download", async (req, res) => {
   const { downloadUrl } = req.body || {};
   if (!downloadUrl) return sendJsonError(res, 400, "downloadUrl required");
   if (updateState.downloading) return sendJsonError(res, 409, "Download already in progress");
-  if (!downloadUrl.includes("github.com") && !downloadUrl.includes("objects.githubusercontent.com"))
-    return sendJsonError(res, 400, "Only GitHub release asset URLs are accepted");
+  if (!isSafeHttpUrl(downloadUrl, { requireHttps: true, allowedHosts: ["github.com", "objects.githubusercontent.com"] }))
+    return sendJsonError(res, 400, "Only HTTPS GitHub release asset URLs are accepted");
 
   try {
     if (!fs.existsSync(UPDATE_TEMP_DIR)) fs.mkdirSync(UPDATE_TEMP_DIR, { recursive: true });
     fs.readdirSync(UPDATE_TEMP_DIR).forEach(f => { try { fs.unlinkSync(path.join(UPDATE_TEMP_DIR, f)); } catch {} });
   } catch (e) { return sendJsonError(res, 500, "Cannot prepare temp directory: " + e.message); }
 
-  const filename   = decodeURIComponent(downloadUrl.split("/").pop().split("?")[0]) || "coevas-update.exe";
-  const destPath   = path.join(UPDATE_TEMP_DIR, filename);
+  const rawName    = decodeURIComponent(downloadUrl.split("/").pop().split("?")[0] || "");
+  const filename   = path.basename(rawName).replace(/[^a-zA-Z0-9._-]/g, "_") || "coevas-update.exe";
+  const destPath   = path.resolve(UPDATE_TEMP_DIR, filename);
+  const updateRoot = path.resolve(UPDATE_TEMP_DIR) + path.sep;
+  if (!destPath.toLowerCase().startsWith(updateRoot.toLowerCase())) {
+    return sendJsonError(res, 400, "Invalid update filename");
+  }
   const fileStream = fs.createWriteStream(destPath);
 
   updateState.downloading    = true;
@@ -321,7 +399,11 @@ app.post("/update/download", async (req, res) => {
         const { statusCode, headers } = response;
         if ([301,302,303,307,308].includes(statusCode) && headers.location) {
           response.resume();
-          return resolve(doDownload(headers.location, redirectsLeft - 1));
+          const nextUrl = new URL(headers.location, url).toString();
+          if (!isSafeHttpUrl(nextUrl, { requireHttps: true })) {
+            return reject(new Error("Unsafe redirect URL blocked"));
+          }
+          return resolve(doDownload(nextUrl, redirectsLeft - 1));
         }
         if (statusCode !== 200) { response.resume(); return reject(new Error(`HTTP ${statusCode}`)); }
         const totalBytes = parseInt(headers["content-length"] || "0", 10);
@@ -396,70 +478,147 @@ app.delete("/update/cancel", (req, res) => {
 ====================================================== */
 app.get("/serve", (req, res) => {
   const rawPath = decodeURIComponent(req.query.file || "").trim();
-  if (!rawPath || rawPath.includes("..") || !rawPath.startsWith(os.tmpdir()))
+  if (!rawPath || rawPath.includes(".."))
     return res.status(403).json({ ok: false, error: "Forbidden" });
-  if (!existsSync(rawPath))
+  const resolvedPath = path.resolve(rawPath);
+  const tmpRoot      = path.resolve(os.tmpdir());
+  const tmpPrefix    = tmpRoot.endsWith(path.sep) ? tmpRoot : tmpRoot + path.sep;
+  if (!resolvedPath.toLowerCase().startsWith(tmpPrefix.toLowerCase()))
+    return res.status(403).json({ ok: false, error: "Forbidden" });
+  if (!existsSync(resolvedPath))
     return res.status(404).json({ ok: false, error: "File not found" });
   let fileStat;
-  try   { fileStat = statSync(rawPath); }
+  try   { fileStat = statSync(resolvedPath); }
   catch { return res.status(500).json({ ok: false, error: "Cannot stat file" }); }
   if (!fileStat.isFile())
     return res.status(400).json({ ok: false, error: "Not a file" });
 
-  const fileName = path.basename(rawPath);
-  const mimeType = mime.lookup(rawPath) || "application/octet-stream";
+  const fileName = path.basename(resolvedPath);
+  const mimeType = mime.lookup(resolvedPath) || "application/octet-stream";
   res.setHeader("Content-Type",        mimeType);
   res.setHeader("Content-Disposition", `attachment; filename="${encodeURIComponent(fileName)}"`);
   res.setHeader("Content-Length",      fileStat.size);
   res.setHeader("Cache-Control",       "no-store");
-  const stream = createReadStream(rawPath);
+  const stream = createReadStream(resolvedPath);
   stream.on("error", () => res.destroy());
   stream.pipe(res);
   res.on("finish", () => {
-    try { fs.unlinkSync(rawPath); } catch {}
-    try { const dir = path.dirname(rawPath); if (fs.readdirSync(dir).length === 0) fs.rmdirSync(dir); } catch {}
+    try { fs.unlinkSync(resolvedPath); } catch {}
+    try { const dir = path.dirname(resolvedPath); if (fs.readdirSync(dir).length === 0) fs.rmdirSync(dir); } catch {}
   });
 });
 
 /* ======================================================
    COOKIES MANAGEMENT
 ====================================================== */
+function getCookieTargetMap() {
+  return {
+    youtube:  { enc: path.join(COOKIES_DIR, "cookies_youtube.enc"), legacy: path.join(COOKIES_DIR, "cookies_youtube.txt") },
+    fbinsta:  { enc: path.join(COOKIES_DIR, "cookies_fbinsta.enc"), legacy: path.join(COOKIES_DIR, "cookies_fbinsta.txt") },
+    terabox:  { enc: path.join(COOKIES_DIR, "cookies_terabox.enc"), legacy: path.join(COOKIES_DIR, "cookies_terabox.txt") },
+  };
+}
+
 app.get("/cookies/status", (req, res) => {
+  const meta = readCookieMetadata(COOKIE_META_PATH);
+  const ytPath = resolveCookiePath("cookies_youtube.txt");
+  const fbPath = resolveCookiePath("cookies_fbinsta.txt");
+  const tbPath = resolveCookiePath("cookies_terabox.txt");
   return res.json({
     ok: true,
-    cookies: { terabox: fs.existsSync(COOKIES_TERABOX), fbinsta: fs.existsSync(COOKIES_FB_INSTA) },
-    cookiesDir: COOKIES_DIR,
+    secureStorageAvailable: isSecureStorageAvailable(),
+    cookies: {
+      youtube: fs.existsSync(ytPath),
+      terabox: fs.existsSync(tbPath),
+      fbinsta: fs.existsSync(fbPath),
+    },
+    status: {
+      youtube: inspectCookieStatusForUI(ytPath, "youtube", meta.youtube),
+      fbinsta: inspectCookieStatusForUI(fbPath, "fbinsta", meta.fbinsta),
+      terabox: inspectCookieStatusForUI(tbPath, "terabox", meta.terabox),
+    },
+    health: {
+      fbinsta: inspectCookieHealth(fbPath),
+      terabox: inspectCookieHealth(tbPath),
+    },
+  });
+});
+
+app.post("/cookies/validate", (req, res) => {
+  const { platform, content } = req.body || {};
+  if (!platform || !content) return sendJsonError(res, 400, "Both platform and content are required");
+  const SUPPORTED = getCookieTargetMap();
+  const target = SUPPORTED[platform];
+  if (!target) return sendJsonError(res, 400, `Unknown platform "${platform}"`);
+
+  const validation = validateCookieContentForPlatform(platform, content);
+  const hasPrevious = fs.existsSync(target.enc) || fs.existsSync(target.legacy) ||
+    (platform === "youtube" && fs.existsSync(COOKIES_YOUTUBE)) ||
+    (platform === "fbinsta" && fs.existsSync(COOKIES_FB_INSTA));
+  return res.json({
+    ok: true,
+    valid: validation.valid,
+    format: validation.format,
+    entryCount: validation.entryCount,
+    hasPrevious,
+    warnings: validation.warnings,
+    error: validation.error,
   });
 });
 
 app.post("/cookies/import", (req, res) => {
   const { platform, content } = req.body || {};
   if (!platform || !content) return sendJsonError(res, 400, "Both platform and content are required");
-  const SUPPORTED = { terabox: COOKIES_TERABOX, fbinsta: COOKIES_FB_INSTA };
-  const targetPath = SUPPORTED[platform];
-  if (!targetPath) return sendJsonError(res, 400, `Unknown platform "${platform}"`);
-  const trimmed   = content.trim();
-  const lines     = trimmed.split("\n").map(l => l.trim()).filter(Boolean);
-  const dataLines = lines.filter(l => !l.startsWith("#"));
-  if (dataLines.length === 0) return sendJsonError(res, 400, "Cookie file appears empty");
-  const validLine = dataLines.find(l => l.split("\t").length >= 7);
-  if (!validLine) return sendJsonError(res, 400, "Invalid format — expected Netscape cookies.txt");
+  const SUPPORTED = getCookieTargetMap();
+  const target = SUPPORTED[platform];
+  if (!target) return sendJsonError(res, 400, `Unknown platform "${platform}"`);
+
+  if (!isSecureStorageAvailable()) {
+    return sendJsonError(res, 503, "Secure storage unavailable — refusing to store cookies in plaintext. Previous configuration preserved.");
+  }
+
+  const validation = validateCookieContentForPlatform(platform, content);
+  if (!validation.valid) {
+    return sendJsonError(res, 400, validation.error || "Invalid cookie file — previous configuration preserved");
+  }
+
+  let outputText = String(content).trim() + "\n";
+  if (validation.format === "json") {
+    const parsed = parseCookieContent(content);
+    outputText = serializeNetscapeCookies(parsed.entries);
+  }
+
   try {
-    fs.writeFileSync(targetPath, trimmed + "\n", "utf8");
-    return res.json({ ok: true, platform, entries: dataLines.length, savedTo: targetPath });
+    writeSecureCookieFile(target.enc, outputText);
+    const updatedAt = new Date().toISOString();
+    writeCookieMetadata(COOKIE_META_PATH, platform, { updatedAt, format: "netscape" });
+    return res.json({
+      ok: true,
+      platform,
+      entries: validation.entryCount,
+      warnings: validation.warnings,
+      updatedAt,
+    });
   } catch (err) {
-    return sendJsonError(res, 500, "Failed to save cookie file: " + err.message);
+    return sendJsonError(res, 500, "Cookie replacement failed — previous configuration preserved: " + redactSecrets(err.message));
   }
 });
 
 app.delete("/cookies/:platform", (req, res) => {
   const { platform } = req.params;
-  const SUPPORTED = { terabox: COOKIES_TERABOX, fbinsta: COOKIES_FB_INSTA };
-  const targetPath = SUPPORTED[platform];
-  if (!targetPath) return sendJsonError(res, 400, `Unknown platform "${platform}"`);
-  if (!fs.existsSync(targetPath)) return res.json({ ok: true, message: `No ${platform} cookies to remove` });
-  try { fs.unlinkSync(targetPath); return res.json({ ok: true, message: `${platform} cookies removed` }); }
-  catch (err) { return sendJsonError(res, 500, "Failed to remove cookie file: " + err.message); }
+  const SUPPORTED = getCookieTargetMap();
+  const target = SUPPORTED[platform];
+  if (!target) return sendJsonError(res, 400, `Unknown platform "${platform}"`);
+  if (!fs.existsSync(target.enc) && !fs.existsSync(target.legacy)) {
+    return res.json({ ok: true, message: `No ${platform} cookies to remove` });
+  }
+  try {
+    if (fs.existsSync(target.enc)) fs.unlinkSync(target.enc);
+    if (fs.existsSync(target.legacy)) fs.unlinkSync(target.legacy);
+    return res.json({ ok: true, message: `${platform} cookies removed` });
+  } catch (err) {
+    return sendJsonError(res, 500, "Failed to remove cookie file: " + redactSecrets(err.message));
+  }
 });
 
 /* ======================================================
@@ -471,40 +630,54 @@ app.delete("/cookies/:platform", (req, res) => {
    /reel/ and returns a single ZIP when there are multiple
    files. Same for Threads and Facebook.
 ====================================================== */
+const activeDownloadKeys = new Set();
+
 app.post("/download", async (req, res) => {
-  const { url, quality, allowAV1 = false, mode = "video", bestHeight, playerClient, useCookies } = req.body || {};
+  const {
+    url, quality, fps = null, selectedFormatId = null, selectedAudioFormatId = null,
+    selectedProtocol = null, selectedVideoCodec = null, selectedAudioCodec = null,
+    extractionSnapshotId = null, allowAV1 = false, mode = "video", bestHeight, playerClient, useCookies,
+  } = req.body || {};
 
   if (!url)                      return sendJsonError(res, 400, "URL required");
   if (!validateDownloadUrl(url)) return sendJsonError(res, 400, "Invalid URL");
 
+  const submissionKey = buildSubmissionKey({ url, mode, quality, fps, allowAV1, bestHeight });
+  if (activeDownloadKeys.has(submissionKey)) {
+    return sendJsonError(res, 409, "This media and configuration is already downloading.");
+  }
+  activeDownloadKeys.add(submissionKey);
+
   try {
     // YouTube
     if (isYouTube(url)) {
-      const selectedClient = INFO_CLIENTS.includes(playerClient) ? playerClient : "tv_embedded";
+      const selectedClient = INFO_CLIENTS.includes(playerClient) ? playerClient : "default";
       return await downloadYouTube({
-        url, quality, allowAV1, mode, bestHeight, playerClient: selectedClient,
+        url, quality, fps, selectedFormatId, selectedAudioFormatId,
+        selectedProtocol, selectedVideoCodec, selectedAudioCodec, extractionSnapshotId,
+        allowAV1, mode, bestHeight, playerClient: selectedClient,
         useCookies: useCookies !== false,
       }, res, app);
     }
 
     // Facebook — always use facebook.js (handles all post types + yt-dlp fallback)
     if (isFacebook(url))
-      return await downloadFacebook({ url, mode }, res, app, COOKIES_FB_INSTA);
+      return await downloadFacebook({ url, mode }, res, app, resolveCookiePath("cookies_fbinsta.txt"));
 
     // Instagram — always use instagram.js
     // instagram.js internally routes /p/ → gallery-dl (ZIP if multiple)
     //                                /reel/ /tv/ → yt-dlp
     // NO local downloadInstagramCarousel — that function is removed.
     if (isInstagram(url))
-      return await downloadInstagram({ url, mode }, res, app, COOKIES_FB_INSTA);
+      return await downloadInstagram({ url, mode }, res, app, resolveCookiePath("cookies_fbinsta.txt"));
 
     // Threads — threads.js streams single file or ZIP
     if (isThreads(url))
-      return await downloadThreads({ url, mode }, res, app, COOKIES_FB_INSTA);
+      return await downloadThreads({ url, mode }, res, app, resolveCookiePath("cookies_fbinsta.txt"));
 
     // Terabox
     if (isTerabox(url)) {
-      const result = await handleTerabox(url, COOKIES_TERABOX);
+      const result = await handleTerabox(url, resolveCookiePath("cookies_terabox.txt"));
       if (!result.success) return sendJsonError(res, 500, result.error || "Terabox download failed");
       return res.json({ ok: true, platform: "terabox", type: "files", count: result.count, files: result.files, tmpDir: result.tmpDir });
     }
@@ -514,13 +687,15 @@ app.post("/download", async (req, res) => {
   } catch (e) {
     console.error("Download error:", e);
     return sendJsonError(res, 500, "Download failed: " + e.message);
+  } finally {
+    activeDownloadKeys.delete(submissionKey);
   }
 });
 
 /* ======================================================
    INFO PROBE HELPER
 ====================================================== */
-const INFO_CLIENTS = ["tv_embedded","web","ios","android","mweb","web_creator"];
+const INFO_CLIENTS = ["default", "web", "tv", "android"];
 
 function probeInfo(client, url, useCookies = true) {
   return new Promise((resolve) => {
@@ -555,6 +730,7 @@ function probeInfo(client, url, useCookies = true) {
 app.post("/info", async (req, res) => {
   const { url } = req.body || {};
   if (!url) return sendJsonError(res, 400, "URL required");
+  if (!validateDownloadUrl(url)) return sendJsonError(res, 400, "Invalid or unsupported URL");
 
   if (!isYouTube(url)) {
     if (isTerabox(url))
@@ -618,15 +794,118 @@ app.post("/info", async (req, res) => {
   const buildBestByHeight = (fmts) => {
     const map = {};
     for (const f of fmts) {
-      const h = f.height, rank = codecRank(f.vcodec), prev = map[h];
-      if (!prev || rank > codecRank(prev.vcodec) || (rank === codecRank(prev.vcodec) && (f.tbr||0) > (prev.tbr||0)))
+      const h = f.height, rank = codecRank(f.vcodec), fps = Number(f.fps) || 0, prev = map[h];
+      const prevFps = prev ? (Number(prev.fps) || 0) : 0;
+      if (!prev || fps > prevFps || (fps === prevFps && rank > codecRank(prev.vcodec)) || (fps === prevFps && rank === codecRank(prev.vcodec) && (f.tbr||0) > (prev.tbr||0)))
         map[h] = f;
     }
     return map;
   };
 
+  const estimateFormatBytes = (f) => {
+    if (!f) return null;
+    if (Number(f.filesize) > 0) {
+      return { bytes: Number(f.filesize), isApprox: false, source: "filesize" };
+    }
+    if (Number(f.filesize_approx) > 0) {
+      return { bytes: Number(f.filesize_approx), isApprox: true, source: "filesize_approx" };
+    }
+    if (Number(f.tbr) > 0 && duration > 0) {
+      return { bytes: Math.round((Number(f.tbr) * 1000 / 8) * duration), isApprox: true, source: "bitrate" };
+    }
+    return null;
+  };
+
+  const audioOnlyFormats = formats.filter(f => f.acodec && f.acodec !== "none" && (!f.vcodec || f.vcodec === "none"));
+  const bestAudioFmt = audioOnlyFormats.sort((a, b) => (Number(b.abr || b.tbr || 0) - Number(a.abr || a.tbr || 0)))[0] || null;
+  const audioEst = estimateFormatBytes(bestAudioFmt);
+
   const bestByHeightAV1   = buildBestByHeight(videoFormats);
   const bestByHeightNoAV1 = buildBestByHeight(videoFormats.filter(f => !f.vcodec.startsWith("av01")));
+  const bestByHeightH264  = buildBestByHeight(videoFormats.filter(f => (f.vcodec || "").startsWith("avc1")));
+
+  const buildCatalogEntry = (h, f) => {
+    if (!f) return null;
+    const videoEst = estimateFormatBytes(f);
+    const hasEmbeddedAudio = Boolean(f.acodec && f.acodec !== "none");
+    let bytes = null;
+    let isApprox = true;
+    if (videoEst) {
+      if (hasEmbeddedAudio) {
+        bytes = videoEst.bytes;
+        isApprox = videoEst.isApprox;
+      } else if (audioEst) {
+        bytes = videoEst.bytes + audioEst.bytes;
+        isApprox = videoEst.isApprox || audioEst.isApprox;
+      } else {
+        bytes = videoEst.bytes;
+        isApprox = true;
+      }
+    }
+    const fpsVal = typeof f.fps === "number" && Number.isFinite(f.fps) && f.fps > 0 ? f.fps : null;
+    return {
+      formatId: f.format_id || null,
+      audioFormatId: hasEmbeddedAudio ? null : (bestAudioFmt?.format_id || null),
+      audioCodec: hasEmbeddedAudio ? (f.acodec || null) : (bestAudioFmt?.acodec || null),
+      height: Number(h),
+      width: Number(f.width) || null,
+      fps: fpsVal,
+      vcodec: codecLabel(f.vcodec),
+      rawVcodec: f.vcodec || null,
+      ext: f.ext || "mp4",
+      protocol: f.protocol || null,
+      hasEmbeddedAudio,
+      bytes,
+      isApprox,
+    };
+  };
+
+  const buildVariantsByHeight = (fmts) => {
+    const byHeightFps = {};
+    for (const f of fmts) {
+      const h = Number(f.height);
+      if (!h) continue;
+      const fpsVal = typeof f.fps === "number" && Number.isFinite(f.fps) && f.fps > 0 ? f.fps : null;
+      const fpsKey = fpsVal === null ? "unknown" : String(fpsVal);
+      if (!byHeightFps[h]) byHeightFps[h] = {};
+      const prev = byHeightFps[h][fpsKey];
+      const rank = codecRank(f.vcodec);
+      if (!prev || rank > codecRank(prev.vcodec) || (rank === codecRank(prev.vcodec) && (f.tbr || 0) > (prev.tbr || 0))) {
+        byHeightFps[h][fpsKey] = f;
+      }
+    }
+    const out = {};
+    for (const [h, fpsMap] of Object.entries(byHeightFps)) {
+      out[Number(h)] = Object.values(fpsMap)
+        .map((f) => buildCatalogEntry(h, f))
+        .filter(Boolean)
+        .sort((a, b) => (b.fps || 0) - (a.fps || 0));
+    }
+    return out;
+  };
+
+  const formatCatalog = {
+    audio: bestAudioFmt ? {
+      formatId: bestAudioFmt.format_id || null,
+      height: null,
+      fps: null,
+      vcodec: "MP3",
+      ext: "mp3",
+      bytes: audioEst ? audioEst.bytes : null,
+      isApprox: true,
+    } : { formatId: null, height: null, fps: null, vcodec: "MP3", ext: "mp3", bytes: null, isApprox: true },
+    av1: {},
+    noAv1: {},
+    h264: {},
+    variantsByHeight: {
+      av1: buildVariantsByHeight(videoFormats),
+      noAv1: buildVariantsByHeight(videoFormats.filter(f => !f.vcodec.startsWith("av01"))),
+      h264: buildVariantsByHeight(videoFormats.filter(f => (f.vcodec || "").startsWith("avc1"))),
+    },
+  };
+  for (const [h, f] of Object.entries(bestByHeightAV1))   formatCatalog.av1[Number(h)]   = buildCatalogEntry(h, f);
+  for (const [h, f] of Object.entries(bestByHeightNoAV1)) formatCatalog.noAv1[Number(h)] = buildCatalogEntry(h, f);
+  for (const [h, f] of Object.entries(bestByHeightH264))  formatCatalog.h264[Number(h)]  = buildCatalogEntry(h, f);
 
   const heights       = Object.keys(bestByHeightAV1).map(Number).sort((a,b) => a - b);
   const heightsNoAV1  = Object.keys(bestByHeightNoAV1).map(Number).sort((a,b) => a - b);
@@ -637,9 +916,12 @@ app.post("/info", async (req, res) => {
 
   const sizeByHeight = {};
   for (const [h, f] of Object.entries(bestByHeightAV1)) {
-    const size = f.filesize || f.filesize_approx ||
-      (f.tbr && duration ? Math.round((f.tbr * 1000 / 8) * duration) : null);
-    if (size) sizeByHeight[Number(h)] = size;
+    const entry = formatCatalog.av1[Number(h)];
+    if (entry?.bytes) sizeByHeight[Number(h)] = entry.bytes;
+    else {
+      const est = estimateFormatBytes(f);
+      if (est?.bytes) sizeByHeight[Number(h)] = est.bytes;
+    }
   }
 
   const h264Heights = [...new Set(
@@ -647,24 +929,28 @@ app.post("/info", async (req, res) => {
   )].sort((a,b) => a - b);
 
   const codecByHeight = {};
-  for (const h of heights) {
+  for (const h of heightsNoAV1) {
     const f = bestByHeightNoAV1[h];
-    codecByHeight[h] = f ? codecLabel(f.vcodec) : "H.264";
+    if (f) codecByHeight[h] = codecLabel(f.vcodec);
   }
+
+  const extractionSnapshotId = `yt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
   return res.json({
     ok: true, platform: "youtube", degraded: false,
+    extractionSnapshotId,
     title: info.title || null, thumbnail: info.thumbnail || null,
+    duration,
     maxHeight: maxHeightAV1,
     maxHeightAV1,
     maxHeightNoAV1,
     playerClient: infoClient,
     useCookies: infoCookiesUsed,
-    bestCodecAV1: bestFmtAV1   ? codecLabel(bestFmtAV1.vcodec)   : "H.264",
-    bestCodec:    bestFmtNoAV1 ? codecLabel(bestFmtNoAV1.vcodec) : "H.264",
-    codec:        bestFmtNoAV1 ? codecLabel(bestFmtNoAV1.vcodec) : "H.264",
+    bestCodecAV1: bestFmtAV1   ? codecLabel(bestFmtAV1.vcodec)   : "Unknown",
+    bestCodec:    bestFmtNoAV1 ? codecLabel(bestFmtNoAV1.vcodec) : "Unknown",
+    codec:        bestFmtNoAV1 ? codecLabel(bestFmtNoAV1.vcodec) : "Unknown",
     codecByHeight, availableHeights: heights, availableHeightsNoAV1: heightsNoAV1,
-    h264Heights, sizeByHeight,
+    h264Heights, sizeByHeight, formatCatalog,
   });
 });
 
@@ -673,8 +959,8 @@ app.post("/info", async (req, res) => {
 ====================================================== */
 export function startServer(port = DEFAULT_PORT) {
   if (serverInstance) return serverInstance;
-  serverInstance = app.listen(port, () => {
-    console.log(`[Coevas] Server running at http://localhost:${port}`);
+  serverInstance = app.listen(port, "127.0.0.1", () => {
+    console.log(`[Coevas] Server running at http://127.0.0.1:${port}`);
   });
   return serverInstance;
 }

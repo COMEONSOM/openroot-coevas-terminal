@@ -1,135 +1,382 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <title>Coevas Terminal</title>
-
-  <!-- ✅ FIXED PATHS -->
+  <title></title>
   <link rel="icon" type="image/png" href="./assets/company-icon.png" />
   <link rel="apple-touch-icon" href="./assets/company-icon.png" />
   <link rel="stylesheet" href="./style.css" />
-
   <meta name="viewport" content="width=device-width, initial-scale=1" />
 </head>
 
 <body>
-  <div class="app">
-    <header class="topbar">
-      <div class="brand">
-        <!-- ✅ FIXED -->
-        <img src="./assets/company-icon.png" alt="Logo" class="logo" />
-
-        <div class="brand-copy">
-          <div class="title">COEVAS TERMINAL</div>
-          <div class="subtitle">MEDIA PIPELINE / ELECTRON RUNTIME</div>
+  <div class="app-shell">
+    <!-- TOP APPLICATION HEADER -->
+    <header class="top-bar">
+      <div class="brand-block">
+        <img src="./assets/company-icon.png" alt="Coevas Terminal Logo" class="logo" />
+        <div class="brand-wordmark">
+          <span class="brand-title">COEVAS TERMINAL</span>
+          <span class="brand-org">OPENROOT SYSTEMS · MEDIA DOWNLOADER</span>
         </div>
       </div>
 
-      <div class="platform-badge">
-        <span class="badge-label">SOURCE</span>
+      <div class="top-actions">
+        <div class="platform-badge">
+          <span class="badge-label">SOURCE</span>
+          <img id="platformIcon" src="./icons/default.svg" alt="Platform" />
+          <span id="platformText">Paste a link</span>
+        </div>
 
-        <!-- ✅ FIXED -->
-        <img id="platformIcon" src="./icons/default.svg" alt="Platform" />
-
-        <span id="platformText">Paste a link</span>
+        <button id="openSettingsBtn" class="secondary-btn" type="button" title="Appearance, Cookies &amp; Window Settings">
+          SETTINGS
+        </button>
       </div>
     </header>
 
-    <main class="card">
-      <div class="panel-header">
-        <div class="panel-title">Transfer Job</div>
-        <div class="panel-meta">
-          Ctrl + Shift + R to Refresh
+    <!-- L-SHAPED 3-REGION WORKSPACE -->
+    <div id="workspaceGrid" class="workspace-grid">
+      <!-- REGION 1: MAIN WORKSPACE (PRIMARY INTERACTION) -->
+      <main class="console-column">
+        <section class="card">
+          <div class="panel-header">
+            <div class="panel-title">
+              <span class="square-marker bg-accent"></span>
+              <span>NEW DOWNLOAD</span>
+            </div>
+            <div class="panel-meta">
+              Ctrl + Shift + R to Refresh
+            </div>
+          </div>
+
+          <!-- URL INPUT -->
+          <div class="field">
+            <label for="url">Target URL</label>
+            <div class="url-input-wrap">
+              <input id="url" type="text" placeholder="Paste YouTube / Facebook / Instagram / Threads / Terabox link" />
+              <button
+                id="clearUrlBtn"
+                class="url-clear-btn"
+                type="button"
+                aria-label="Clear URL"
+                title="Clear URL"
+                style="display:none;"
+              >&times;</button>
+            </div>
+          </div>
+
+          <!-- PRIMARY ACTIONS -->
+          <div class="actions">
+            <button id="download" class="primary" type="button">
+              Download
+            </button>
+            <button id="cancel" class="danger" type="button" style="display:none;">
+              Cancel Download
+            </button>
+          </div>
+
+          <!-- COMPACT STATUS -->
+          <div id="statusWrap" class="status-wrap state-info">
+            <div class="status-label-row">
+              <span class="status-label">Status</span>
+              <span id="statusBadge" class="status-badge info">IDLE</span>
+            </div>
+            <div id="status" class="status-text">Paste a link</div>
+          </div>
+        </section>
+      </main>
+
+      <!-- REGION 2: RIGHT SIDEBAR (FULL-HEIGHT CONTEXTUAL MEDIA INSPECTOR & LIVE PROGRESS) -->
+      <aside id="rightDock" class="inspector-panel" aria-label="Media Inspector and Live Progress">
+        <div class="inspector-header">
+          <div class="dock-header-left">
+            <span class="inspector-title">MEDIA INSPECTOR</span>
+            <span id="activityCount" class="inspector-state">IDLE</span>
+          </div>
+          <button id="collapseRightDockBtn" class="dock-collapse-btn" type="button" title="Collapse Right Sidebar">
+            HIDE
+          </button>
         </div>
-      </div>
 
-      <!-- URL INPUT -->
-      <div class="field">
-        <label for="url">Target URL</label>
-        <input id="url" placeholder="Paste YouTube / Facebook / Instagram / Threads link here" />
-      </div>
+        <div class="inspector-body">
+          <!-- STATE A: IDLE -->
+          <div id="inspectorIdle" class="inspector-empty">
+            Paste a media URL in the main workspace to inspect available formats, configure quality, and monitor live download progress.
+          </div>
 
-      <!-- FILE INFO -->
-      <div id="fileInfo" class="file-info" style="display:none;">
-        <div>
-          <span>Resolution</span>
-          <strong id="fileResolution">-</strong>
+          <!-- STATE B: EXTRACTING / PROBING -->
+          <div id="inspectorLoading" class="inspector-loading" style="display:none;">
+            <div class="inspector-loading-title">ANALYZING MEDIA</div>
+            <div id="inspectorLoadingText" class="inspector-loading-text">Extracting available formats and metadata…</div>
+          </div>
+
+          <!-- PERSISTENT UPPER MEDIA SUMMARY (STAYS VISIBLE ACROSS CONFIG & DOWNLOAD) -->
+          <div id="inspectorMediaSummary" class="inspector-media-summary" style="display:none;">
+            <div id="mediaPreviewRow" class="media-preview-row" style="display:none;">
+              <img id="mediaThumb" class="media-thumb" src="" alt="Media thumbnail" style="display:none;" />
+              <div class="media-preview-copy">
+                <div id="mediaPlatformTag" class="media-platform-tag">MEDIA</div>
+                <div id="mediaTitle" class="media-title" title="">Untitled Media</div>
+              </div>
+            </div>
+
+            <!-- EXTRACTED METADATA -->
+            <div id="fileInfo" class="file-info" style="display:none;">
+              <div>
+                <span>Resolution</span>
+                <strong id="fileResolution">-</strong>
+              </div>
+              <div>
+                <span>Frame Rate</span>
+                <strong id="fileFps">-</strong>
+              </div>
+              <div>
+                <span>Codec</span>
+                <strong><span id="codecBadge" class="codec-badge">-</span></strong>
+              </div>
+              <div>
+                <span>Est. Size</span>
+                <strong id="fileSize">-</strong>
+              </div>
+            </div>
+          </div>
+
+          <!-- LOWER CONTEXTUAL VIEW 1: DOWNLOAD CONFIGURATION -->
+          <div id="inspectorConfig" class="inspector-config" style="display:none;">
+            <div class="inspector-config-head">
+              <div class="inspector-section-label">DOWNLOAD CONFIGURATION</div>
+              <button id="backToProgressBtn" class="dock-collapse-btn" type="button" style="display:none;" title="Return to active download progress">
+                ← BACK TO PROGRESS
+              </button>
+            </div>
+
+            <div class="config-grid">
+              <div class="field">
+                <label for="mode">Download Type</label>
+                <select id="mode">
+                  <option value="video" selected>Download Video</option>
+                  <option value="audio">Download Audio (MP3)</option>
+                  <option value="carousel">Download Carousel (ZIP)</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="quality">Output Profile</label>
+                <select id="quality">
+                  <option value="best" selected>Best Available</option>
+                </select>
+              </div>
+
+              <div id="fpsRow" class="field">
+                <label for="fpsSelect">Frame Rate</label>
+                <select id="fpsSelect">
+                  <option value="best" selected>Highest Available FPS</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="toggle">
+              <label class="av1-toggle-label">
+                <input type="checkbox" id="maxQuality" />
+                <span>Allow AV1 (best codec)</span>
+                <span id="av1RequiredBadge" class="av1-required-badge" style="display:none;" title="AV1 is required for the selected resolution and frame rate">LOCKED · REQUIRED</span>
+              </label>
+              <small>
+                Better quality for 2K/4K/8K, may not play on all devices
+              </small>
+              <div id="av1Notice" class="av1-notice" role="status" aria-live="polite" style="display:none;"></div>
+            </div>
+
+            <div id="carouselNote"></div>
+          </div>
+
+          <!-- LOWER CONTEXTUAL VIEW 2: LIVE DOWNLOAD PROGRESS & COMPLETION/FAILURE -->
+          <div id="activitySection" class="activity-section" style="display:none;">
+            <div id="activityHero" class="activity-hero" style="display:none;"></div>
+          </div>
         </div>
-        <div>
-          <span>Codec</span>
-          <strong><span id="codecBadge" class="codec-badge">-</span></strong>
-        </div>
-        <div>
-          <span>Estimated size</span>
-          <strong id="fileSize">-</strong>
-        </div>
-      </div>
+      </aside>
 
-      <!-- MODE SELECTOR -->
-      <div class="field">
-        <label for="mode">Download Type</label>
-        <select id="mode">
-          <option value="video" selected>Download Video</option>
-          <option value="audio">Download Audio (MP3)</option>
-          <option value="carousel">Download Carousel (ZIP)</option>
-        </select>
-      </div>
-
-      <!-- OPTIONS -->
-      <div class="options-row">
-        <div class="field">
-          <label for="quality">Output Profile</label>
-          <select id="quality">
-            <option value="2160">4K (2160p)</option>
-            <option value="1440">2K (1440p)</option>
-            <option value="1080" selected>1080p</option>
-            <option value="720">720p</option>
-            <option value="480">480p</option>
-          </select>
+      <!-- REGION 3: BOTTOM DOCK (QUEUE, ACTIVITY EVENTS, SELECTED TASK DETAILS) -->
+      <section id="bottomDock" class="bottom-dock" aria-label="Download Queue, Activity and Task Details">
+        <div class="bottom-dock-header">
+          <div class="bottom-dock-tabs" role="tablist">
+            <button type="button" class="dock-tab active" data-dock-tab="queue" role="tab" aria-selected="true">
+              DOWNLOAD QUEUE
+            </button>
+            <button type="button" class="dock-tab" data-dock-tab="activity" role="tab" aria-selected="false">
+              ACTIVITY
+            </button>
+            <button type="button" class="dock-tab" data-dock-tab="details" role="tab" aria-selected="false">
+              TASK DETAILS
+            </button>
+          </div>
+          <button id="collapseBottomDockBtn" class="dock-collapse-btn" type="button" title="Collapse or Expand Bottom Dock">
+            COLLAPSE
+          </button>
         </div>
 
-        <div class="toggle">
-          <label>
-            <input type="checkbox" id="maxQuality" />
-            Allow AV1 (best codec)
-          </label>
-          <small>
-            Better quality for 2K/4K, may not play on all devices
-          </small>
+        <div id="bottomDockBody" class="bottom-dock-body">
+          <div id="bottomTabQueue" class="dock-pane">
+            <div class="dock-empty">No queued or recent downloads</div>
+          </div>
+          <div id="bottomTabActivity" class="dock-pane" style="display:none;">
+            <div class="dock-empty">No recent activity</div>
+          </div>
+          <div id="bottomTabDetails" class="dock-pane" style="display:none;">
+            <div class="dock-empty">Select a download task to view details</div>
+          </div>
         </div>
-      </div>
-
-      <!-- ACTIONS -->
-      <div class="actions">
-        <button id="download" class="primary" type="button">
-          Run Pipeline
-        </button>
-        <button id="cancel" class="danger" type="button" style="display:none;">
-          Abort Job
-        </button>
-      </div>
-
-      <!-- PROGRESS -->
-      <div id="progress" class="progress-wrap" style="display:none;">
-        <div class="progress-track">
-          <div id="bar"></div>
-          <span class="progress-overlay" id="percent">0%</span>
-        </div>
-      </div>
-
-      <!-- STATUS -->
-      <div class="status-wrap">
-        <div class="status-label">Pipeline Status</div>
-        <div id="status" class="status-text"></div>
-      </div>
-
-      <!-- LOGS -->
-      <div class="logs-head">Process Output</div>
-      <pre id="logs" class="log-box" style="display:none;"></pre>
-    </main>
+      </section>
+    </div>
   </div>
 
-  <!-- ✅ FIXED -->
-  <script src="./app.js"></script>
+  <!-- MODULAR SETTINGS MODAL (APPEARANCE + COOKIES & ACCOUNTS) -->
+  <div id="settingsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settingsSectionTitle">
+    <div class="settings-shell">
+      <aside class="settings-sidebar">
+        <div class="settings-sidebar-header">
+          <img src="./assets/company-icon.png" alt="Logo" class="logo" />
+          <div>
+            <div class="settings-brand-title">SETTINGS</div>
+            <div class="settings-brand-sub">COEVAS TERMINAL</div>
+          </div>
+        </div>
+        <nav class="settings-nav" aria-label="Settings Sections">
+          <button type="button" class="settings-nav-btn active" data-tab="general">
+            GENERAL
+          </button>
+          <button type="button" class="settings-nav-btn" data-tab="appearance">
+            APPEARANCE
+          </button>
+          <button type="button" class="settings-nav-btn" data-tab="cookies">
+            COOKIES &amp; ACCOUNTS
+          </button>
+        </nav>
+      </aside>
+
+      <div class="settings-main">
+        <div class="settings-main-header">
+          <div>
+            <h2 id="settingsSectionTitle" class="settings-section-title">APPEARANCE</h2>
+            <p id="settingsSectionDesc" class="settings-section-desc">
+              Choose a color theme for Coevas Terminal. Changes apply immediately and persist across restarts.
+            </p>
+          </div>
+          <button id="closeSettingsBtn" class="secondary-sm" type="button">CLOSE</button>
+        </div>
+
+        <div class="settings-content">
+          <!-- TAB 1: GENERAL (APPLICATION MENU: FILE / EDIT / VIEW / WINDOW) -->
+          <div id="settingsTabGeneral" class="settings-group">
+            <div class="settings-subgroup">
+              <div class="settings-subgroup-title">FILE</div>
+              <div class="window-actions-grid">
+                <button type="button" class="secondary-btn" data-app-cmd="new-download">New Download (Ctrl+N)</button>
+                <button type="button" class="secondary-btn" data-win-action="close">Exit (Alt+F4)</button>
+              </div>
+            </div>
+
+            <div class="settings-subgroup">
+              <div class="settings-subgroup-title">EDIT</div>
+              <div class="window-actions-grid">
+                <button type="button" class="secondary-btn" data-win-action="undo">Undo (Ctrl+Z)</button>
+                <button type="button" class="secondary-btn" data-win-action="redo">Redo (Ctrl+Y)</button>
+                <button type="button" class="secondary-btn" data-win-action="cut">Cut (Ctrl+X)</button>
+                <button type="button" class="secondary-btn" data-win-action="copy">Copy (Ctrl+C)</button>
+                <button type="button" class="secondary-btn" data-win-action="paste">Paste (Ctrl+V)</button>
+                <button type="button" class="secondary-btn" data-win-action="select-all">Select All (Ctrl+A)</button>
+              </div>
+            </div>
+
+            <div class="settings-subgroup">
+              <div class="settings-subgroup-title">VIEW</div>
+              <div class="window-actions-grid">
+                <button type="button" class="secondary-btn" data-win-action="reload">Reload (Ctrl+R)</button>
+                <button type="button" class="secondary-btn" data-win-action="force-reload">Force Reload (Ctrl+Shift+R)</button>
+                <button type="button" class="secondary-btn" data-win-action="zoom-in">Zoom In (Ctrl+=)</button>
+                <button type="button" class="secondary-btn" data-win-action="zoom-out">Zoom Out (Ctrl+-)</button>
+                <button type="button" class="secondary-btn" data-win-action="zoom-reset">Reset Zoom (Ctrl+0)</button>
+                <button type="button" class="secondary-btn" data-win-action="toggle-fullscreen">Toggle Fullscreen (F11)</button>
+              </div>
+            </div>
+
+            <div class="settings-subgroup">
+              <div class="settings-subgroup-title">WINDOW</div>
+              <div class="window-actions-grid">
+                <button type="button" class="secondary-btn" data-win-action="minimize">Minimize</button>
+                <button type="button" class="secondary-btn" data-win-action="toggle-maximize">Maximize / Restore</button>
+                <button type="button" class="secondary-btn" data-win-action="close">Close Window</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 2: APPEARANCE (VS CODE-STYLE THEME GALLERY) -->
+          <div id="settingsTabAppearance" class="settings-group" style="display:none;">
+            <div class="settings-subgroup">
+              <div class="settings-subgroup-title">DARK THEMES</div>
+              <div id="themeGalleryDark" class="theme-gallery-grid"></div>
+            </div>
+            <div class="settings-subgroup">
+              <div class="settings-subgroup-title">LIGHT THEMES</div>
+              <div id="themeGalleryLight" class="theme-gallery-grid"></div>
+            </div>
+          </div>
+
+          <!-- TAB 2: COOKIES & ACCOUNTS -->
+          <div id="settingsTabCookies" class="settings-group" style="display:none;">
+            <input id="cookieFileInput" type="file" accept=".txt,.json" style="display:none;" />
+
+            <!-- A. YOUTUBE -->
+            <div class="settings-subgroup">
+              <div class="cookie-card-head">
+                <div>
+                  <div class="settings-subgroup-title" style="margin-bottom:2px;">YOUTUBE COOKIES</div>
+                  <div class="settings-note" style="margin-bottom:0;">
+                    Used exclusively for YouTube downloads.
+                  </div>
+                </div>
+                <span id="ytCookieBadge" class="status-badge">NOT CONFIGURED</span>
+              </div>
+              <div class="cookie-meta-row">
+                <span>Last updated: <strong id="ytCookieUpdated">Never</strong></span>
+                <button id="importYtCookiesBtn" class="primary" type="button">Import / Replace Cookies</button>
+              </div>
+            </div>
+
+            <!-- B. FACEBOOK, INSTAGRAM & THREADS -->
+            <div class="settings-subgroup">
+              <div class="cookie-card-head">
+                <div>
+                  <div class="settings-subgroup-title" style="margin-bottom:2px;">SHARED SOCIAL PLATFORM COOKIES</div>
+                  <div class="settings-note" style="margin-bottom:0;">
+                    Shared by Facebook, Instagram, and Threads.
+                  </div>
+                </div>
+                <span id="fbInstaCookieBadge" class="status-badge">NOT CONFIGURED</span>
+              </div>
+              <div class="cookie-meta-row">
+                <span>Last updated: <strong id="fbInstaCookieUpdated">Never</strong></span>
+                <button id="importFbInstaCookiesBtn" class="primary" type="button">Import / Replace Cookies</button>
+              </div>
+            </div>
+
+            <!-- VALIDATION / CONFIRMATION FEEDBACK -->
+            <div id="cookieFeedbackBox" class="settings-subgroup" style="display:none;">
+              <div id="cookieFeedbackTitle" class="settings-subgroup-title">VALIDATION RESULT</div>
+              <p id="cookieFeedbackText" class="settings-note"></p>
+              <ul id="cookieWarningsList" class="cookie-warnings-list" style="display:none;"></ul>
+              <div id="cookieConfirmActions" class="modal-actions" style="display:none;">
+                <button id="cancelReplaceCookieBtn" class="secondary-sm" type="button">KEEP PREVIOUS</button>
+                <button id="confirmReplaceCookieBtn" class="primary" type="button">REPLACE COOKIES</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

@@ -10,9 +10,51 @@ import { sendLog }     from "./utils/logStream.js";
 /* ======================================================
    STRATEGY CONSTANTS
 ====================================================== */
-const DEFAULT_CLIENT = "tv_embedded";
-const CLIENTS = ["tv_embedded", "web", "ios", "android"];
-const RECOVERABLE_ERRORS = new Set(["HTTP_403", "RATE_LIMITED", "EXTRACTION_FAILED", "GENERIC_FAILURE", "UNKNOWN"]);
+const DEFAULT_CLIENT = "default";
+const CLIENTS = ["default", "web", "tv", "android"];
+const TRANSIENT_NETWORK_ERRORS = new Set(["NETWORK_ERROR", "RATE_LIMITED"]);
+const RECOVERABLE_ERRORS = new Set(["HTTP_403", "NETWORK_ERROR", "RATE_LIMITED", "EXTRACTION_FAILED", "GENERIC_FAILURE", "UNKNOWN"]);
+
+export function sanitizeDiagnosticUrl(rawUrl = "") {
+  try {
+    const u = new URL(String(rawUrl));
+    const v = u.searchParams.get("v");
+    return v ? `${u.origin}${u.pathname}?v=${v}` : `${u.origin}${u.pathname}`;
+  } catch {
+    return "[redacted-url]";
+  }
+}
+
+export function mapYouTubeErrorCategory(type = "UNKNOWN") {
+  switch (type) {
+    case "HTTP_403":
+      return "HTTP_403_ACCESS_DENIED";
+    case "MEDIA_URL_EXPIRED":
+      return "MEDIA_URL_EXPIRED";
+    case "FORMAT_NOT_FOUND":
+    case "FORMAT_UNAVAILABLE":
+    case "QUALITY_MISMATCH":
+      return "FORMAT_NOT_FOUND";
+    case "FORMAT_NOT_DOWNLOADABLE":
+      return "FORMAT_NOT_DOWNLOADABLE";
+    case "NO_COMPATIBLE_AUDIO":
+      return "NO_COMPATIBLE_AUDIO";
+    case "AUTH_REQUIRED":
+      return "YOUTUBE_PERMISSION_REQUIRED";
+    case "RATE_LIMITED":
+      return "YOUTUBE_RATE_LIMITED";
+    case "NETWORK_ERROR":
+      return "YOUTUBE_NETWORK_ERROR";
+    case "FFMPEG_ERROR":
+      return "YOUTUBE_FFMPEG_ERROR";
+    case "EXTRACTION_FAILED":
+      return "EXTRACTION_FAILED";
+    case "VIDEO_UNAVAILABLE":
+      return "YOUTUBE_VIDEO_UNAVAILABLE";
+    default:
+      return "YOUTUBE_DOWNLOAD_FAILED";
+  }
+}
 
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -25,13 +67,24 @@ const RECOVERABLE_ERRORS = new Set(["HTTP_403", "RATE_LIMITED", "EXTRACTION_FAIL
 // When allowAV1 = true → no codec filter, yt-dlp picks
 // freely (AV1 > VP9 > H.264 by bitrate efficiency).
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-export function buildFormatTiers(height, allowAV1 = true, forceH264 = false, bestQuality = false) {
+export function buildFormatTiers(height, allowAV1 = true, forceH264 = false, bestQuality = false, targetFps = null, selectedFormatId = null, selectedAudioFormatId = null) {
+  const validId = (v) => v && /^[a-zA-Z0-9._-]+$/.test(String(v));
+  if (validId(selectedFormatId)) {
+    if (validId(selectedAudioFormatId)) {
+      return [`${selectedFormatId}+${selectedAudioFormatId}/${selectedFormatId}+ba/${selectedFormatId}`];
+    }
+    return [`${selectedFormatId}+ba/${selectedFormatId}+ba*/${selectedFormatId}`];
+  }
   const noAV1 = allowAV1 ? "" : "[vcodec!^=av01]";
   const codec = forceH264 ? "[vcodec^=avc1]" : noAV1;
   const resolution = bestQuality ? `[height>=${height}]` : `[height=${height}]`;
-  // Both split-stream and progressive fallbacks retain the same resolution
-  // and codec constraints. No selector is allowed to escape the chosen tier.
-  return [`bv*${resolution}${codec}+ba/b${resolution}${codec}`];
+  const fpsVal = targetFps !== null && targetFps !== undefined && targetFps !== "best"
+    ? Number(targetFps)
+    : null;
+  const fpsFilter = fpsVal && Number.isFinite(fpsVal) && fpsVal > 0 ? `[fps=${fpsVal}]` : "";
+  // Both split-stream and progressive fallbacks retain the same resolution,
+  // FPS, and codec constraints. No selector is allowed to escape the chosen tier.
+  return [`bv*${resolution}${fpsFilter}${codec}+ba/b${resolution}${fpsFilter}${codec}`];
 }
 
 
@@ -43,11 +96,17 @@ export function classifyError(stderr = "", code) {
   if (/HTTP\s+Error\s+403|HTTP\s+403|403\s+Forbidden/i.test(stderr)) return "HTTP_403";
   if (stderr.includes("Requested format is not available")) return "FORMAT_UNAVAILABLE";
   if (stderr.includes("Sign in to confirm") ||
-      stderr.includes("age-restricted"))                    return "AUTH_REQUIRED";
+      stderr.includes("age-restricted") ||
+      stderr.includes("confirm you're not a bot"))            return "AUTH_REQUIRED";
   if (stderr.includes("Private video") ||
+      stderr.includes("Video unavailable") ||
       stderr.includes("removed"))                           return "VIDEO_UNAVAILABLE";
   if (stderr.includes("HTTP Error 429") ||
       stderr.includes("Too Many Requests"))                 return "RATE_LIMITED";
+  if (/timed out|ECONNRESET|ENOTFOUND|EAI_AGAIN|Connection reset|Remote end closed|Unable to download webpage/i.test(stderr)) {
+    return "NETWORK_ERROR";
+  }
+  if (/ffmpeg|ffprobe|Postprocessing|Merger/i.test(stderr)) return "FFMPEG_ERROR";
   if (stderr.includes("Unable to extract") ||
       stderr.includes("extraction"))                        return "EXTRACTION_FAILED";
   if (code === 1)                                           return "GENERIC_FAILURE";
@@ -129,14 +188,28 @@ export function spawnAttempt({ client, formatStr, extraArgs = [], url, tmpDir, a
 
     let stderr  = "";
     let settled = false;
+    let stage = "metadata";
+    let formatId = null;
+    let protocol = null;
 
-    const proc = spawnProcess(client, args, { useCookies });
-    if (!proc) return reject({ type: "SPAWN_FAILED", message: "Failed to spawn yt-dlp" });
+    const proc = spawnProcess(client, args, { useCookies, cookieTempDir: attemptDir });
+    if (!proc) return reject({ type: "SPAWN_FAILED", message: "Failed to spawn yt-dlp", stage });
 
     app.locals.currentProc = proc;
 
     proc.stdout.on("data", chunk => {
       chunk.toString().split("\n").filter(Boolean).forEach(line => {
+        if (/Downloading m3u8/i.test(line)) protocol = "m3u8";
+        const fmtMatch = line.match(/Downloading\s+\d+\s+format\(s\):\s*(\S+)/i);
+        if (fmtMatch) {
+          formatId = fmtMatch[1];
+          stage = "transfer";
+          if (!protocol) protocol = "https";
+        } else if (/\[download\]/i.test(line)) {
+          stage = "transfer";
+        } else if (/\[(Merger|ExtractAudio|ffmpeg)\]/i.test(line)) {
+          stage = "postprocess";
+        }
         sendLog(app, line);
         const m = line.match(/\[download\]\s+([\d.]+)%/);
         if (m) {
@@ -183,7 +256,17 @@ export function spawnAttempt({ client, formatStr, extraArgs = [], url, tmpDir, a
         return resolve(file);
       }
 
-      reject({ type: classifyError(stderr, code), message: stderr.slice(0, 300), code });
+      const errType = classifyError(stderr, code);
+      reject({
+        type: errType,
+        category: mapYouTubeErrorCategory(errType),
+        stage,
+        formatId,
+        protocol,
+        httpStatus: errType === "HTTP_403" ? 403 : errType === "RATE_LIMITED" ? 429 : null,
+        message: stderr.slice(0, 300),
+        code,
+      });
     });
   });
 }
@@ -195,53 +278,144 @@ export function spawnAttempt({ client, formatStr, extraArgs = [], url, tmpDir, a
    FIX #2 — allowAV1 accepted and passed to buildFormatTiers
 ====================================================== */
 export async function runVideoStrategies({ url, targetHeight, bestQuality, forceH264,
-  allowAV1, playerClient = DEFAULT_CLIENT, useCookies = true, tmpDir, app,
-  attempt = spawnAttempt }) {
+  allowAV1, targetFps = null, selectedFormatId = null, selectedAudioFormatId = null,
+  selectedProtocol = null, selectedVideoCodec = null, selectedAudioCodec = null, extractionSnapshotId = null,
+  playerClient = DEFAULT_CLIENT, useCookies = true, tmpDir, app,
+  attempt = spawnAttempt, retryDelayMs = 1500 }) {
   if (!Number.isInteger(targetHeight) || targetHeight <= 0) {
-    return { failure: true, type: "QUALITY_UNKNOWN" };
+    return { failure: true, type: "QUALITY_UNKNOWN", category: "FORMAT_NOT_FOUND" };
   }
 
-  const label = bestQuality ? `Best (minimum ${targetHeight}p)` : `${targetHeight}p`;
-  const formatStr = buildFormatTiers(targetHeight, allowAV1, forceH264, bestQuality)[0];
-  const client = playerClient || DEFAULT_CLIENT;
+  const fpsSuffix = targetFps && Number.isFinite(Number(targetFps)) ? ` @ ${targetFps} FPS` : "";
+  const label = (bestQuality ? `Best (minimum ${targetHeight}p)` : `${targetHeight}p`) + fpsSuffix;
+  const formatStr = buildFormatTiers(targetHeight, allowAV1, forceH264, bestQuality, targetFps, selectedFormatId, selectedAudioFormatId)[0];
+  const initialClient = playerClient || DEFAULT_CLIENT;
   let lastError = { type: "UNKNOWN" };
-  const recoveryAttempts = [
-    { attemptDir: tmpDir, noContinue: false, label: "initial" },
-    { attemptDir: tmpDir, noContinue: false, label: "resume" },
-    { attemptDir: path.join(tmpDir, "fresh-restart"), noContinue: true, label: "fresh restart" },
+  let refreshedMetadata = false;
+
+  const buildDiag = (errObj, clientUsed, retryAttempt, refreshed) => ({
+    client: clientUsed,
+    quality: label,
+    formatStr,
+    stage: errObj?.stage || "unknown",
+    formatId: errObj?.formatId || (selectedFormatId ? (selectedAudioFormatId ? `${selectedFormatId}+${selectedAudioFormatId}` : selectedFormatId) : null),
+    selectedVideoFormatId: selectedFormatId || null,
+    selectedAudioFormatId: selectedAudioFormatId || null,
+    fps: targetFps || null,
+    videoCodec: selectedVideoCodec || null,
+    audioCodec: selectedAudioCodec || null,
+    protocol: errObj?.protocol || selectedProtocol || null,
+    extractionSnapshotId: extractionSnapshotId || null,
+    httpStatus: errObj?.httpStatus || null,
+    retryAttempt,
+    refreshedMetadata: refreshed,
+    url: sanitizeDiagnosticUrl(url),
+  });
+
+  const runOne = async ({ client, attemptDir, noContinue, attemptLabel }) => {
+    sendLog(app, `Trying [${client}] ${label} (${attemptLabel}) | -f "${formatStr}"`);
+    return attempt({
+      client, formatStr, url, tmpDir, attemptDir,
+      app, isAudio: false, useCookies, noContinue,
+      minHeight: targetHeight, exactHeight: bestQuality ? null : targetHeight,
+    });
+  };
+
+  // Attempt 1: Initial download using probed/default client
+  if (app.locals.cancelRequested) return null;
+  try {
+    const file = await runOne({ client: initialClient, attemptDir: tmpDir, noContinue: false, attemptLabel: "initial" });
+    if (isValidFile(file)) {
+      sendLog(app, `Success: [${initialClient}] ${label} | -f "${formatStr}"`);
+      return file;
+    }
+  } catch (err) {
+    lastError = err || lastError;
+    if (err.type === "CANCELLED") return null;
+    if (err.type === "VIDEO_UNAVAILABLE") return "VIDEO_UNAVAILABLE";
+    if (!RECOVERABLE_ERRORS.has(err.type)) {
+      if (err.type === "AUTH_REQUIRED") sendLog(app, "Login required — check the configured YouTube cookies");
+      return {
+        failure: true,
+        type: err.type || "UNKNOWN",
+        category: mapYouTubeErrorCategory(err.type),
+        diagnostics: buildDiag(err, initialClient, 1, false),
+      };
+    }
+
+    sendLog(app, `↩ [${initialClient}] initial → ${err.type || "UNKNOWN"}`);
+
+    // HTTP 403 policy: never resume a 403-tainted .part file or loop identically on the same client.
+    // Allow at most 1 clean fresh-restart using yt-dlp's maintained default client, then stop if still 403.
+    if (err.type === "HTTP_403") {
+      if (app.locals.cancelRequested) return null;
+      refreshedMetadata = true;
+      const refreshClient = DEFAULT_CLIENT;
+      try {
+        const file = await runOne({
+          client: refreshClient,
+          attemptDir: path.join(tmpDir, "fresh-restart"),
+          noContinue: true,
+          attemptLabel: "fresh metadata refresh",
+        });
+        if (isValidFile(file)) {
+          sendLog(app, `Success: [${refreshClient}] ${label} | -f "${formatStr}"`);
+          return file;
+        }
+      } catch (refreshErr) {
+        lastError = refreshErr || lastError;
+        if (refreshErr.type === "CANCELLED") return null;
+        if (refreshErr.type === "VIDEO_UNAVAILABLE") return "VIDEO_UNAVAILABLE";
+        sendLog(app, `↩ [${refreshClient}] fresh metadata refresh → ${refreshErr.type || "UNKNOWN"}`);
+      }
+
+      const finalType = lastError.type || "HTTP_403";
+      return {
+        failure: true,
+        type: finalType,
+        category: mapYouTubeErrorCategory(finalType),
+        diagnostics: buildDiag({ ...lastError, httpStatus: lastError.httpStatus || 403, stage: lastError.stage || err.stage || "transfer" }, refreshClient, 2, true),
+      };
+    }
+  }
+
+  // Transient network / rate-limit bounded retries with exponential backoff
+  const transientAttempts = [
+    { attemptDir: tmpDir, noContinue: false, label: "resume", delay: retryDelayMs },
+    { attemptDir: path.join(tmpDir, "fresh-restart"), noContinue: true, label: "fresh restart", delay: retryDelayMs * 2 },
   ];
 
-  for (let index = 0; index < recoveryAttempts.length; index++) {
+  for (let i = 0; i < transientAttempts.length; i++) {
     if (app.locals.cancelRequested) return null;
-    const recovery = recoveryAttempts[index];
-    sendLog(app, `Trying [${client}] ${label} (${recovery.label}) | -f "${formatStr}"`);
+    const step = transientAttempts[i];
+    if (step.delay > 0 && (TRANSIENT_NETWORK_ERRORS.has(lastError.type) || lastError.type === "RATE_LIMITED")) {
+      sendLog(app, `Waiting ${Math.round(step.delay / 1000)}s before ${step.label}…`);
+      await sleep(step.delay);
+    }
+    if (app.locals.cancelRequested) return null;
     try {
-      const file = await attempt({
-        client, formatStr, url, tmpDir, attemptDir: recovery.attemptDir,
-        app, isAudio: false, useCookies, noContinue: recovery.noContinue,
-        minHeight: targetHeight, exactHeight: bestQuality ? null : targetHeight,
-      });
+      const file = await runOne({ client: initialClient, attemptDir: step.attemptDir, noContinue: step.noContinue, attemptLabel: step.label });
       if (isValidFile(file)) {
-        sendLog(app, `Success: [${client}] ${label} | -f "${formatStr}"`);
+        sendLog(app, `Success: [${initialClient}] ${label} | -f "${formatStr}"`);
         return file;
       }
     } catch (err) {
       lastError = err || lastError;
       if (err.type === "CANCELLED") return null;
       if (err.type === "VIDEO_UNAVAILABLE") return "VIDEO_UNAVAILABLE";
-      if (!RECOVERABLE_ERRORS.has(err.type)) {
-        if (err.type === "AUTH_REQUIRED") sendLog(app, "Login required — check the configured YouTube cookies");
-        return { failure: true, type: err.type || "UNKNOWN" };
-      }
-      if (err.type === "RATE_LIMITED" && index < recoveryAttempts.length - 1) {
-        sendLog(app, "Rate limited — waiting before same-quality retry");
-        await sleep(3000);
-      }
-      sendLog(app, `↩ [${client}] ${recovery.label} → ${err.type || "UNKNOWN"}`);
+      sendLog(app, `↩ [${initialClient}] ${step.label} → ${err.type || "UNKNOWN"}`);
+      if (!RECOVERABLE_ERRORS.has(err.type)) break;
+      if (err.type === "HTTP_403") break;
     }
   }
 
-  return { failure: true, type: lastError.type || "UNKNOWN" };
+  const finalType = lastError.type || "UNKNOWN";
+  return {
+    failure: true,
+    type: finalType,
+    category: mapYouTubeErrorCategory(finalType),
+    diagnostics: buildDiag(lastError, initialClient, 3, refreshedMetadata),
+  };
 }
 
 
@@ -291,7 +465,11 @@ async function runAudioStrategies({ url, tmpDir, app }) {
 /* ======================================================
    MAIN EXPORT
 ====================================================== */
-export async function downloadYouTube({ url, quality, allowAV1, mode, bestHeight, playerClient, useCookies }, res, app) {
+export async function downloadYouTube({
+  url, quality, fps = null, selectedFormatId = null, selectedAudioFormatId = null,
+  selectedProtocol = null, selectedVideoCodec = null, selectedAudioCodec = null, extractionSnapshotId = null,
+  allowAV1, mode, bestHeight, playerClient, useCookies,
+}, res, app) {
   const isAudio = mode === "audio";
   const isBest = !isAudio && (!quality || quality === "best");
   const forceH264 = String(quality).startsWith("h264-");
@@ -323,6 +501,8 @@ export async function downloadYouTube({ url, quality, allowAV1, mode, bestHeight
     resultFile = await runVideoStrategies({
       url, targetHeight, bestQuality: isBest, forceH264,
       allowAV1: forceH264 ? false : !!allowAV1,
+      targetFps: fps, selectedFormatId, selectedAudioFormatId,
+      selectedProtocol, selectedVideoCodec, selectedAudioCodec, extractionSnapshotId,
       playerClient, useCookies: useCookies !== false, tmpDir, app,
     });
   }
@@ -344,11 +524,20 @@ export async function downloadYouTube({ url, quality, allowAV1, mode, bestHeight
   if (resultFile?.failure) {
     safeCleanup(tmpDir);
     finishProgress(app);
+    const diag = resultFile.diagnostics;
+    if (diag) {
+      sendLog(
+        app,
+        `[Diagnostics] category=${resultFile.category || "UNKNOWN"} client=${diag.client} stage=${diag.stage} format=${diag.formatId || "not_reported"} videoId=${diag.selectedVideoFormatId || "none"} audioId=${diag.selectedAudioFormatId || "none"} fps=${diag.fps || "none"} protocol=${diag.protocol || "unknown"} snapshot=${diag.extractionSnapshotId || "none"} attempt=${diag.retryAttempt} refreshed=${diag.refreshedMetadata}`
+      );
+    }
     const error = resultFile.type === "HTTP_403"
-      ? `YouTube returned HTTP 403 after three fresh extraction attempts. The selected ${isBest ? `Best quality (minimum ${targetHeight}p)` : `${targetHeight}p`} stream could not be recovered; no lower-resolution file was downloaded. Select a lower resolution and retry if you want to continue.`
-      : `The selected ${isBest ? `Best quality (minimum ${targetHeight}p)` : `${targetHeight}p`} stream could not be downloaded (${resultFile.type || "unknown error"}). No lower-resolution file was substituted.`;
+      ? `YouTube denied access to the ${isBest ? `Best quality (minimum ${targetHeight}p)` : `${targetHeight}p`} stream (HTTP 403 / ${resultFile.category || "YOUTUBE_ACCESS_RESTRICTED"}). No lower-resolution file was substituted. Try refreshing cookies in Settings or selecting a lower resolution.`
+      : resultFile.type === "AUTH_REQUIRED"
+        ? "YouTube requires sign-in or authorization for this video (YOUTUBE_PERMISSION_REQUIRED). Update YouTube cookies in Settings if you are authorized to access it."
+        : `The selected ${isBest ? `Best quality (minimum ${targetHeight}p)` : `${targetHeight}p`} stream could not be downloaded (${resultFile.category || resultFile.type || "unknown error"}). No lower-resolution file was substituted.`;
     sendLog(app, error);
-    if (!res.headersSent) return res.status(502).json({ ok: false, error });
+    if (!res.headersSent) return res.status(502).json({ ok: false, error, category: resultFile.category || null });
     return;
   }
 

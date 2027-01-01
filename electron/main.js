@@ -1,9 +1,20 @@
-import { app, BrowserWindow, ipcMain, dialog, shell } from "electron";
+import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, Menu } from "electron";
+import crypto from "crypto";
 import dotenv from "dotenv";
 import fs from "fs";
 import http from "http";
 import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
+import {
+  parseCookieContent,
+  serializeNetscapeCookies,
+  validateCookieContentForPlatform,
+  writeCookieMetadata,
+} from "../server/utils/cookieManager.js";
+import {
+  setSecureStorageProvider,
+  writeSecureCookieFile,
+} from "../server/utils/secureCookieStore.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -642,7 +653,9 @@ function createWindow() {
   const win = new BrowserWindow({
     width: 1200,
     height: 800,
+    title: "",
     icon: getAppIconPath(),
+    autoHideMenuBar: true,
     webPreferences: {
       preload: preloadPath,
       contextIsolation: true,
@@ -651,11 +664,115 @@ function createWindow() {
     },
   });
 
+  // Remove the visible native File/Edit/View/Window menu bar; actions live in Settings -> General
+  Menu.setApplicationMenu(null);
+  win.setMenu(null);
+  win.setMenuBarVisibility(false);
+  win.removeMenu();
+
+  // Preserve standard right-click context menu on editable text inputs
+  win.webContents.on("context-menu", (_event, params) => {
+    if (!params.isEditable) return;
+    const editMenu = Menu.buildFromTemplate([
+      { role: "undo", enabled: params.editFlags.canUndo },
+      { role: "redo", enabled: params.editFlags.canRedo },
+      { type: "separator" },
+      { role: "cut", enabled: params.editFlags.canCut },
+      { role: "copy", enabled: params.editFlags.canCopy },
+      { role: "paste", enabled: params.editFlags.canPaste },
+      { role: "selectAll", enabled: params.editFlags.canSelectAll },
+    ]);
+    editMenu.popup({ window: win });
+  });
+
+  // Keep native Windows title bar icon-only (suppress document <title> text)
+  win.on("page-title-updated", (e) => {
+    e.preventDefault();
+  });
+
+  // Preserve useful keyboard shortcuts without a visible native menu bar
+  win.webContents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown") return;
+    if (input.key === "F11") {
+      event.preventDefault();
+      win.setFullScreen(!win.isFullScreen());
+    } else if ((input.control || input.meta) && input.shift && input.key.toLowerCase() === "r") {
+      event.preventDefault();
+      win.webContents.reloadIgnoringCache();
+    } else if ((input.control || input.meta) && !input.shift && input.key.toLowerCase() === "r") {
+      event.preventDefault();
+      win.webContents.reload();
+    } else if ((input.control || input.meta) && (input.key === "=" || input.key === "+")) {
+      event.preventDefault();
+      win.webContents.setZoomLevel(win.webContents.getZoomLevel() + 0.5);
+    } else if ((input.control || input.meta) && input.key === "-") {
+      event.preventDefault();
+      win.webContents.setZoomLevel(win.webContents.getZoomLevel() - 0.5);
+    } else if ((input.control || input.meta) && input.key === "0") {
+      event.preventDefault();
+      win.webContents.setZoomLevel(0);
+    }
+  });
+
   win.loadURL(`http://localhost:${APP_PORT}`);
   console.log(`✅ UI loaded → http://localhost:${APP_PORT}  [${IS_DEV ? "DEV" : "PROD"}]`);
 }
 
 /* ─── IPC handlers ─────────────────────────────────────────── */
+ipcMain.handle("window-action", (event, action) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win) return { ok: false };
+  switch (action) {
+    case "reload":
+      win.webContents.reload();
+      return { ok: true };
+    case "force-reload":
+      win.webContents.reloadIgnoringCache();
+      return { ok: true };
+    case "toggle-fullscreen":
+      win.setFullScreen(!win.isFullScreen());
+      return { ok: true, fullscreen: win.isFullScreen() };
+    case "zoom-in":
+      win.webContents.setZoomLevel(win.webContents.getZoomLevel() + 0.5);
+      return { ok: true };
+    case "zoom-out":
+      win.webContents.setZoomLevel(win.webContents.getZoomLevel() - 0.5);
+      return { ok: true };
+    case "zoom-reset":
+      win.webContents.setZoomLevel(0);
+      return { ok: true };
+    case "minimize":
+      win.minimize();
+      return { ok: true };
+    case "toggle-maximize":
+      if (win.isMaximized()) win.unmaximize();
+      else win.maximize();
+      return { ok: true, maximized: win.isMaximized() };
+    case "close":
+      win.close();
+      return { ok: true };
+    case "undo":
+      win.webContents.undo();
+      return { ok: true };
+    case "redo":
+      win.webContents.redo();
+      return { ok: true };
+    case "cut":
+      win.webContents.cut();
+      return { ok: true };
+    case "copy":
+      win.webContents.copy();
+      return { ok: true };
+    case "paste":
+      win.webContents.paste();
+      return { ok: true };
+    case "select-all":
+      win.webContents.selectAll();
+      return { ok: true };
+    default:
+      return { ok: false };
+  }
+});
 ipcMain.handle("open-folder-dialog", async () => {
   const result = await dialog.showOpenDialog({ properties: ["openDirectory"] });
   return result.canceled ? null : result.filePaths[0];
@@ -717,6 +834,7 @@ app.whenReady().then(async () => {
   console.log(`🐙 Repo    : ${GITHUB_OWNER}/${GITHUB_REPO}`);
   console.log(`🔄 Update manifest: ${UPDATE_MANIFEST_URL || "NOT SET"}`);
   migrateCookies();
+  setSecureStorageProvider(safeStorage);
 
   try {
     await startEmbeddedExpressServer();
@@ -745,6 +863,123 @@ app.whenReady().then(async () => {
   }
 
   createWindow();
+});
+
+const pendingCookieTokens = new Map();
+const MAX_PENDING_COOKIE_TOKENS = 10;
+
+function prunePendingCookieTokens(now = Date.now()) {
+  for (const [k, v] of pendingCookieTokens.entries()) {
+    if (!v || v.expiresAt < now) pendingCookieTokens.delete(k);
+  }
+  while (pendingCookieTokens.size >= MAX_PENDING_COOKIE_TOKENS) {
+    const oldestKey = pendingCookieTokens.keys().next().value;
+    if (!oldestKey) break;
+    pendingCookieTokens.delete(oldestKey);
+  }
+}
+
+ipcMain.handle("select-and-validate-cookie", async (_event, platform) => {
+  prunePendingCookieTokens();
+  if (!["youtube", "fbinsta", "terabox"].includes(platform)) {
+    return { canceled: false, valid: false, error: "Unsupported cookie target." };
+  }
+  const result = await dialog.showOpenDialog({
+    title: "Select Exported Cookie File",
+    properties: ["openFile"],
+    filters: [
+      { name: "Cookie Files", extensions: ["txt", "json"] },
+      { name: "All Files", extensions: ["*"] },
+    ],
+  });
+  if (result.canceled || !result.filePaths?.length) {
+    return { canceled: true };
+  }
+  const filePath = result.filePaths[0];
+  let content;
+  try {
+    content = fs.readFileSync(filePath, "utf8");
+  } catch (err) {
+    return { canceled: false, valid: false, error: err?.message || "Could not read selected file" };
+  }
+
+  const validation = validateCookieContentForPlatform(platform, content);
+  if (!validation.valid) {
+    return {
+      canceled: false,
+      valid: false,
+      format: validation.format,
+      entryCount: 0,
+      hasPrevious: false,
+      warnings: [],
+      error: validation.error,
+    };
+  }
+
+  const userDataDir = app.getPath("userData");
+  const baseName = platform === "youtube" ? "cookies_youtube" : platform === "fbinsta" ? "cookies_fbinsta" : "cookies_terabox";
+  const hasPrevious = fs.existsSync(path.join(userDataDir, `${baseName}.enc`)) ||
+    fs.existsSync(path.join(userDataDir, `${baseName}.txt`));
+
+  const token = crypto.randomBytes(16).toString("hex");
+  pendingCookieTokens.set(token, { platform, content, expiresAt: Date.now() + 5 * 60 * 1000 });
+
+  return {
+    canceled: false,
+    valid: true,
+    format: validation.format,
+    entryCount: validation.entryCount,
+    hasPrevious,
+    warnings: validation.warnings,
+    token,
+  };
+});
+
+ipcMain.handle("commit-cookie-import", async (_event, token, expectedPlatform = null) => {
+  prunePendingCookieTokens();
+  const pending = pendingCookieTokens.get(token);
+  pendingCookieTokens.delete(token);
+  if (!pending || pending.expiresAt < Date.now()) {
+    return { ok: false, error: "Cookie import session expired. Please select the file again." };
+  }
+  if (expectedPlatform && pending.platform !== expectedPlatform) {
+    return { ok: false, error: "Cookie import token does not match the selected platform." };
+  }
+  if (!safeStorage.isEncryptionAvailable()) {
+    return { ok: false, error: "OS secure storage (safeStorage) unavailable — refusing to store cookies in plaintext." };
+  }
+
+  const { platform, content } = pending;
+  const validation = validateCookieContentForPlatform(platform, content);
+  if (!validation.valid) {
+    return { ok: false, error: validation.error || "Invalid cookie file" };
+  }
+
+  let outputText = String(content).trim() + "\n";
+  if (validation.format === "json") {
+    outputText = serializeNetscapeCookies(parseCookieContent(content).entries);
+  }
+
+  const userDataDir = app.getPath("userData");
+  const baseName = platform === "youtube" ? "cookies_youtube" : platform === "fbinsta" ? "cookies_fbinsta" : "cookies_terabox";
+  const encPath = path.join(userDataDir, `${baseName}.enc`);
+  const metaPath = path.join(userDataDir, "cookie_meta.json");
+
+  try {
+    setSecureStorageProvider(safeStorage);
+    writeSecureCookieFile(encPath, outputText);
+    const updatedAt = new Date().toISOString();
+    writeCookieMetadata(metaPath, platform, { updatedAt, format: "netscape" });
+    return {
+      ok: true,
+      platform,
+      entries: validation.entryCount,
+      warnings: validation.warnings,
+      updatedAt,
+    };
+  } catch (err) {
+    return { ok: false, error: err?.message || "Cookie encryption failed" };
+  }
 });
 
 app.on("before-quit", () => {

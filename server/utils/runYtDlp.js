@@ -5,6 +5,7 @@ import path                     from "path";
 import os                       from "os";
 import { fileURLToPath }        from "url";
 import { YTDLP_BIN, FFMPEG_BIN } from "./binaryManager.js";
+import { prepareNetscapeCookieFile } from "./cookieManager.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname  = path.dirname(__filename);
@@ -16,18 +17,23 @@ const __dirname  = path.dirname(__filename);
    Cookies remain optional.
 ====================================================== */
 const COOKIE_PATHS = [
+  process.env.COEVAS_USER_DATA && path.join(process.env.COEVAS_USER_DATA, "cookies_youtube.enc"),
   process.env.COEVAS_USER_DATA && path.join(process.env.COEVAS_USER_DATA, "cookies_youtube.txt"),
+  path.join(os.homedir(), ".coevas", "cookies_youtube.enc"),
   path.join(os.homedir(), ".coevas", "cookies_youtube.txt"),
 ].filter(Boolean);
 
-function getCookieArgs(preferredPath = null) {
+function getCookieArgs(preferredPath = null, tempDir = null) {
   const candidates = preferredPath
     ? [preferredPath, ...COOKIE_PATHS]
     : COOKIE_PATHS;
   const cookiePath = [...new Set(candidates)].find(candidate => existsSync(candidate));
   if (cookiePath) {
-    console.log("[Cookies] Using configured YouTube cookie file");
-    return ["--cookies", cookiePath];
+    const prep = prepareNetscapeCookieFile(cookiePath, tempDir);
+    if (prep.path) {
+      console.log("[Cookies] Using configured YouTube cookie file");
+      return ["--cookies", prep.path];
+    }
   }
   console.log("[Cookies] No cookies file — proceeding without");
   return [];
@@ -40,7 +46,6 @@ const BASE = [
   "--no-config",
   "--no-playlist",
   "--no-warnings",
-  "--no-check-certificates",
   "--no-check-formats",
   "--socket-timeout",       "30",
   "--extractor-retries",    "5",
@@ -57,7 +62,6 @@ const BASE_PROBE = [
   "--no-config",
   "--no-playlist",
   "--no-warnings",
-  "--no-check-certificates",
   "--no-check-formats",
   "--ignore-errors",
   "--socket-timeout", "30",
@@ -95,17 +99,20 @@ check.on("error", e  => console.error("[yt-dlp ERROR] Binary not found:", e.mess
 /* ======================================================
    CORE DOWNLOAD SPAWNER
 ====================================================== */
-export function spawnYtDlp(client = "tv_embedded", userArgs = [], opts = {}) {
-  const { useCookies = true, cookiePath = null, ...spawnOpts } = opts;
+export function spawnYtDlp(client = "default", userArgs = [], opts = {}) {
+  const { useCookies = true, cookiePath = null, cookieTempDir = null, ...spawnOpts } = opts;
+  const clientArgs = client && client !== "default"
+    ? ["--extractor-args", `youtube:player_client=${client}`]
+    : [];
   const args = [
     ...BASE,
-    "--extractor-args", `youtube:player_client=${client}`,
-    ...(useCookies ? getCookieArgs(cookiePath) : []),
+    ...clientArgs,
+    ...(useCookies ? getCookieArgs(cookiePath, cookieTempDir) : []),
     "--ffmpeg-location", FFMPEG_BIN,
     ...userArgs.filter(a => !STRIP.has(a)),
   ];
 
-  console.log(`[yt-dlp] client=${client} | bin=${YTDLP_BIN}`);
+  console.log(`[yt-dlp] client=${client || "default"} | bin=${YTDLP_BIN}`);
   return spawn(YTDLP_BIN, args, {
     stdio: ["ignore", "pipe", "pipe"],
     env:   SPAWN_ENV,
@@ -116,16 +123,19 @@ export function spawnYtDlp(client = "tv_embedded", userArgs = [], opts = {}) {
 /* ======================================================
    INFO PROBE SPAWNER — with cookies
 ====================================================== */
-export function spawnYtDlpProbe(client = "tv_embedded", userArgs = [], opts = {}) {
-  const { useCookies = true, cookiePath = null, ...spawnOpts } = opts;
+export function spawnYtDlpProbe(client = "default", userArgs = [], opts = {}) {
+  const { useCookies = true, cookiePath = null, cookieTempDir = null, ...spawnOpts } = opts;
+  const clientArgs = client && client !== "default"
+    ? ["--extractor-args", `youtube:player_client=${client}`]
+    : [];
   const args = [
     ...BASE_PROBE,
-    "--extractor-args", `youtube:player_client=${client}`,
-    ...(useCookies ? getCookieArgs(cookiePath) : []),
+    ...clientArgs,
+    ...(useCookies ? getCookieArgs(cookiePath, cookieTempDir) : []),
     ...userArgs,
   ];
 
-  console.log(`[yt-dlp probe] client=${client}`);
+  console.log(`[yt-dlp probe] client=${client || "default"}`);
   return spawn(YTDLP_BIN, args, {
     stdio: ["ignore", "pipe", "pipe"],
     env:   SPAWN_ENV,
@@ -137,15 +147,18 @@ export function spawnYtDlpProbe(client = "tv_embedded", userArgs = [], opts = {}
    INFO PROBE SPAWNER — no cookies
    Fallback when cookie-based probe returns null JSON
 ====================================================== */
-export function spawnYtDlpProbeNoCookies(client = "tv_embedded", userArgs = [], opts = {}) {
+export function spawnYtDlpProbeNoCookies(client = "default", userArgs = [], opts = {}) {
   const { useCookies: _useCookies, cookiePath: _cookiePath, ...spawnOpts } = opts;
+  const clientArgs = client && client !== "default"
+    ? ["--extractor-args", `youtube:player_client=${client}`]
+    : [];
   const args = [
     ...BASE_PROBE,
-    "--extractor-args", `youtube:player_client=${client}`,
+    ...clientArgs,
     ...userArgs,
   ];
 
-  console.log(`[yt-dlp probe/no-cookies] client=${client}`);
+  console.log(`[yt-dlp probe/no-cookies] client=${client || "default"}`);
   return spawn(YTDLP_BIN, args, {
     stdio: ["ignore", "pipe", "pipe"],
     env:   SPAWN_ENV,
@@ -157,11 +170,11 @@ export function spawnYtDlpProbeNoCookies(client = "tv_embedded", userArgs = [], 
    BACKWARD COMPATIBILITY
 ====================================================== */
 export function startYtDlpInfo(userArgs = [], opts = {}) {
-  return spawnYtDlpProbe("tv_embedded", userArgs, opts);
+  return spawnYtDlpProbe("default", userArgs, opts);
 }
 
 export function startYtDlp(userArgs = [], opts = {}) {
-  return spawnYtDlp("tv_embedded", userArgs, opts);
+  return spawnYtDlp("default", userArgs, opts);
 }
 
-export { getCookieArgs, BASE, STRIP, SPAWN_ENV, FFMPEG_BIN };
+export { getCookieArgs, BASE, BASE_PROBE, STRIP, SPAWN_ENV, FFMPEG_BIN };

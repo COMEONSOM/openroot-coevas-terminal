@@ -8,7 +8,9 @@ import { PassThrough } from "node:stream";
 import {
   buildFormatTiers,
   classifyError,
+  mapYouTubeErrorCategory,
   runVideoStrategies,
+  sanitizeDiagnosticUrl,
   spawnAttempt,
   validateOutputResolution,
 } from "./youtube.js";
@@ -121,32 +123,90 @@ test("completed lower-resolution output is rejected by the process wrapper", asy
   }
 });
 
-test("repeated 403s make three bounded same-quality attempts, then fail", async () => {
+test("HTTP 403 avoids identical resume loops, does at most one default-client fresh refresh, then fails cleanly", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "yt-test-"));
   const calls = [];
   try {
     const result = await runVideoStrategies({
-      url: "https://www.youtube.com/watch?v=sample",
-      targetHeight: 2160,
-      bestQuality: true,
+      url: "https://www.youtube.com/watch?v=sample&sig=secret_token",
+      targetHeight: 1080,
+      bestQuality: false,
+      forceH264: true,
       allowAV1: false,
       playerClient: "tv_embedded",
       tmpDir,
       app: makeApp(),
+      retryDelayMs: 0,
       attempt: async options => {
         calls.push(options);
-        throw { type: "HTTP_403" };
+        throw { type: "HTTP_403", stage: "transfer", httpStatus: 403, formatId: "137+140", protocol: "m3u8" };
       },
     });
 
-    assert.deepEqual(result, { failure: true, type: "HTTP_403" });
-    assert.equal(calls.length, 3);
-    assert.equal(new Set(calls.map(call => call.formatStr)).size, 1);
-    assert.ok(calls.every(call => call.client === "tv_embedded"));
-    assert.deepEqual(calls.map(call => call.noContinue), [false, false, true]);
-    assert.notEqual(calls[0].attemptDir, calls[2].attemptDir);
-    assert.ok(calls.every(call => call.formatStr.includes("height>=2160")));
-    assert.ok(calls.every(call => call.formatStr.includes("vcodec!^=av01")));
+    assert.equal(result.failure, true);
+    assert.equal(result.type, "HTTP_403");
+    assert.equal(result.category, "HTTP_403_ACCESS_DENIED");
+    // Only 2 attempts: initial + 1 clean fresh-restart with "default" client (never 3 identical tv_embedded resume loops)
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].client, "tv_embedded");
+    assert.equal(calls[0].noContinue, false);
+    assert.equal(calls[1].client, "default");
+    assert.equal(calls[1].noContinue, true);
+    assert.notEqual(calls[0].attemptDir, calls[1].attemptDir);
+    assert.ok(calls.every(call => call.formatStr.includes("height=1080")));
+    assert.ok(calls.every(call => call.formatStr.includes("vcodec^=avc1")));
+    assert.equal(result.diagnostics.refreshedMetadata, true);
+    assert.equal(result.diagnostics.url.includes("secret_token"), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("transient NETWORK_ERROR uses bounded retries with resume, while AUTH_REQUIRED stops immediately", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "yt-test-"));
+  const netCalls = [];
+  const authCalls = [];
+  try {
+    const netRes = await runVideoStrategies({
+      url: "https://www.youtube.com/watch?v=sample",
+      targetHeight: 1080,
+      bestQuality: false,
+      allowAV1: false,
+      playerClient: "default",
+      tmpDir,
+      app: makeApp(),
+      retryDelayMs: 1,
+      attempt: async options => {
+        netCalls.push(options);
+        throw { type: "NETWORK_ERROR", stage: "transfer" };
+      },
+    });
+    assert.equal(netRes.failure, true);
+    assert.equal(netRes.category, "YOUTUBE_NETWORK_ERROR");
+    assert.equal(netCalls.length, 3);
+    assert.deepEqual(netCalls.map(c => c.noContinue), [false, false, true]);
+
+    const authRes = await runVideoStrategies({
+      url: "https://www.youtube.com/watch?v=sample",
+      targetHeight: 1080,
+      bestQuality: false,
+      allowAV1: false,
+      playerClient: "default",
+      tmpDir,
+      app: makeApp(),
+      retryDelayMs: 1,
+      attempt: async options => {
+        authCalls.push(options);
+        throw { type: "AUTH_REQUIRED", stage: "metadata" };
+      },
+    });
+    assert.equal(authRes.failure, true);
+    assert.equal(authRes.category, "YOUTUBE_PERMISSION_REQUIRED");
+    assert.equal(authCalls.length, 1);
+    assert.equal(sanitizeDiagnosticUrl("https://www.youtube.com/watch?v=abc123&sig=xyz"), "https://www.youtube.com/watch?v=abc123");
+    assert.equal(mapYouTubeErrorCategory("FORMAT_UNAVAILABLE"), "FORMAT_NOT_FOUND");
+    assert.equal(mapYouTubeErrorCategory("NO_COMPATIBLE_AUDIO"), "NO_COMPATIBLE_AUDIO");
+    assert.equal(mapYouTubeErrorCategory("FORMAT_NOT_DOWNLOADABLE"), "FORMAT_NOT_DOWNLOADABLE");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

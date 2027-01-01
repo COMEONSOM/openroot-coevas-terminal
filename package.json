@@ -1,6 +1,6 @@
 {
   "name": "coevas-panel-openroot",
-  "version": "1.4.0",
+  "version": "1.10.0",
   "description": "Coevas Terminal — 8K Media Downloader by Openroot Systems",
   "author": {
     "name": "Openroot Systems",
@@ -13,9 +13,14 @@
     "start": "electron .",
     "clean": "rimraf dist",
     "prebuild": "node scripts/bump-version.cjs minor && node scripts/update-manifest.cjs",
-    "build": "npm run clean && electron-builder"
+    "build": "npm run clean && electron-builder",
+    "msix:assets": "powershell -ExecutionPolicy Bypass -File scripts/generate-msix-assets.ps1",
+    "build:msix:dev": "node scripts/build-msix.mjs --mode=dev",
+    "build:msix:store": "node scripts/build-msix.mjs --mode=store",
+    "check:msix": "node scripts/build-msix.mjs --check"
   },
   "devDependencies": {
+    "@microsoft/winappcli": "^0.9.0",
     "electron": "^40.0.0",
     "electron-builder": "^26.8.1",
     "rimraf": "^6.0.1"
@@ -24,7 +29,7 @@
     "appId": "com.openroot.coevas",
     "productName": "Coevas Terminal",
     "copyright": "© 2026 Openroot Systems. All rights reserved.",
-    "buildVersion": "1.3.0",
+    "buildVersion": "1.10.0",
     "asar": true,
     "asarUnpack": [
       "server/bin/**/*",
@@ -37,6 +42,9 @@
     "files": [
       "electron/**/*",
       "server/**/*",
+      "!server/cookies*",
+      "!server/.env",
+      "!server/*.log",
       "public/**/*",
       "!public/assets/*Setup*.exe",
       "package.json"
@@ -44,7 +52,13 @@
     "extraResources": [
       {
         "from": "server",
-        "to": "server"
+        "to": "server",
+        "filter": [
+          "**/*",
+          "!cookies*",
+          "!.env",
+          "!*.log"
+        ]
       },
       {
         "from": "public",

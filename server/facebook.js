@@ -5,6 +5,7 @@ import os from "os";
 import https from "https";
 import http from "http";
 import { sendLog } from "./utils/logStream.js";
+import { buildCookieHeader, prepareNetscapeCookieFile } from "./utils/cookieManager.js";
 
 /* ======================================================
    CONSTANTS
@@ -725,22 +726,8 @@ const httpGetWithCookies = (url, cookieHeader) => httpGetFacebook(url, cookieHea
    PARSE NETSCAPE COOKIES
 ====================================================== */
 function parseCookiesToHeader(cookiePath) {
-  try {
-    const lines = fs.readFileSync(cookiePath, "utf8").split("\n");
-    return (
-      lines
-        .filter(l => !l.startsWith("#") && l.includes("\t"))
-        .map(l => {
-          const parts = l.trim().split("\t");
-          if (parts.length >= 7) return `${parts[5]}=${parts[6]}`;
-          return null;
-        })
-        .filter(Boolean)
-        .join("; ") || null
-    );
-  } catch {
-    return null;
-  }
+  return buildCookieHeader(cookiePath, ["facebook.com", ".facebook.com", "www.facebook.com", "m.facebook.com"]) ||
+    buildCookieHeader(cookiePath);
 }
 
 /* ======================================================
@@ -2067,8 +2054,9 @@ function runYtDlp({ canonicalUrl, tempDir, cookiesPath, app, audioMode = false }
         outTpl,
       ];
 
-      if (cookiesPath && fs.existsSync(cookiesPath)) {
-        args.push("--cookies", cookiesPath);
+      const prepCookies = cookiesPath ? prepareNetscapeCookieFile(cookiesPath, tempDir) : { path: null };
+      if (prepCookies.path) {
+        args.push("--cookies", prepCookies.path);
         sendLog(app, "yt-dlp: using cookies file");
       } else {
         sendLog(app, "yt-dlp: no cookies file");
