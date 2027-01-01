@@ -34,6 +34,26 @@
       </div>
     </header>
 
+    <!-- IN-APP UPDATE NOTIFICATION BANNER (SHOWN ONLY WHEN UPDATE AVAILABLE / DOWNLOADING / READY) -->
+    <div id="updateBanner" class="update-banner" role="status" aria-live="polite" style="display:none;">
+      <div class="update-banner-copy">
+        <span id="updateBannerBadge" class="status-badge info">UPDATE</span>
+        <div class="update-banner-text">
+          <strong id="updateBannerTitle">New Update Available</strong>
+          <span id="updateBannerDesc" class="update-banner-desc"></span>
+        </div>
+      </div>
+      <div id="updateBannerProgressWrap" class="update-banner-progress" style="display:none;">
+        <div class="activity-hero-bar"><div id="updateBannerProgressFill" class="activity-hero-bar-fill" style="width:0%"></div></div>
+        <span id="updateBannerProgressText" class="update-progress-meta">0%</span>
+      </div>
+      <div class="update-banner-actions">
+        <button id="updateBannerNotesBtn" type="button" class="secondary-sm" style="display:none;">VIEW RELEASE NOTES</button>
+        <button id="updateBannerPrimaryBtn" type="button" class="primary" style="padding:6px 12px;font-size:11px;display:none;">DOWNLOAD UPDATE</button>
+        <button id="updateBannerLaterBtn" type="button" class="secondary-sm" style="display:none;">LATER</button>
+      </div>
+    </div>
+
     <!-- L-SHAPED 3-REGION WORKSPACE -->
     <div id="workspaceGrid" class="workspace-grid">
       <!-- REGION 1: MAIN WORKSPACE (PRIMARY INTERACTION) -->
@@ -252,6 +272,9 @@
           <button type="button" class="settings-nav-btn" data-tab="cookies">
             COOKIES &amp; ACCOUNTS
           </button>
+          <button type="button" class="settings-nav-btn" data-tab="updates">
+            APPLICATION UPDATES
+          </button>
         </nav>
       </aside>
 
@@ -369,6 +392,41 @@
               <div id="cookieConfirmActions" class="modal-actions" style="display:none;">
                 <button id="cancelReplaceCookieBtn" class="secondary-sm" type="button">KEEP PREVIOUS</button>
                 <button id="confirmReplaceCookieBtn" class="primary" type="button">REPLACE COOKIES</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 4: APPLICATION UPDATES -->
+          <div id="settingsTabUpdates" class="settings-group" style="display:none;">
+            <div class="settings-subgroup">
+              <div class="cookie-card-head">
+                <div>
+                  <div class="settings-subgroup-title" style="margin-bottom:2px;">COEVAS TERMINAL UPDATES</div>
+                  <div id="updateSettingsChannelDesc" class="settings-note" style="margin-bottom:0;">
+                    Updates are delivered from official GitHub Releases.
+                  </div>
+                </div>
+                <span id="updateSettingsBadge" class="status-badge info">IDLE</span>
+              </div>
+
+              <div class="intel-kv"><span class="intel-k">Installed Version</span><span id="updateInstalledVersion" class="intel-v">—</span></div>
+              <div class="intel-kv"><span class="intel-k">Latest Version</span><span id="updateLatestVersion" class="intel-v">—</span></div>
+              <div class="intel-kv"><span class="intel-k">Status</span><span id="updateStatusText" class="intel-v">Checking…</span></div>
+
+              <div id="updateSettingsProgressWrap" class="update-settings-progress" style="display:none;">
+                <div class="activity-hero-bar"><div id="updateSettingsProgressFill" class="activity-hero-bar-fill" style="width:0%"></div></div>
+                <div id="updateSettingsProgressMeta" class="update-progress-meta">0%</div>
+              </div>
+
+              <div class="cookie-meta-row" style="margin-top:10px;">
+                <div class="update-banner-actions">
+                  <button id="checkUpdatesBtn" class="secondary-sm" type="button">CHECK FOR UPDATES</button>
+                  <button id="settingsReleaseNotesBtn" class="secondary-sm" type="button" style="display:none;">VIEW RELEASE NOTES</button>
+                </div>
+                <div class="update-banner-actions">
+                  <button id="settingsDownloadUpdateBtn" class="primary" type="button" style="display:none;">DOWNLOAD UPDATE</button>
+                  <button id="settingsInstallUpdateBtn" class="primary" type="button" style="display:none;">RESTART &amp; INSTALL</button>
+                </div>
               </div>
             </div>
           </div>

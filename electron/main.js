@@ -15,6 +15,11 @@ import {
   setSecureStorageProvider,
   writeSecureCookieFile,
 } from "../server/utils/secureCookieStore.js";
+import {
+  createUpdateManager,
+  isValidReleaseNotesUrl,
+  RELEASES_BASE_URL,
+} from "./updater.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -31,7 +36,7 @@ const APP_PORT = IS_DEV ? 3000 : 39281;
 
 const CURRENT_VERSION = app.getVersion();
 const GITHUB_OWNER = process.env.GITHUB_OWNER || "COMEONSOM";
-const GITHUB_REPO = process.env.GITHUB_REPO || "openroot-web";
+const GITHUB_REPO = process.env.GITHUB_REPO || "openroot-coevas-terminal";
 const UPDATE_MANIFEST_URL = (process.env.COEVAS_UPDATE_MANIFEST_URL || "").trim();
 const RELEASES_PAGE_URL =
   (process.env.COEVAS_RELEASES_PAGE_URL || `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`).trim();
@@ -43,6 +48,7 @@ let embeddedServer = null;
 let stopEmbeddedServer = null;
 let updateWindow = null;
 let appQuitting = false;
+let updateManager = null;
 
 /* ─── App icon path ────────────────────────────────────────── */
 function getAppIconPath() {
@@ -862,7 +868,51 @@ app.whenReady().then(async () => {
     console.warn("[Update] Gate check failed, continuing startup:", err?.message || err);
   }
 
+  updateManager = createUpdateManager({
+    app,
+    getWindows: () => BrowserWindow.getAllWindows(),
+    onBeforeInstall: async () => {
+      appQuitting = true;
+      try {
+        if (typeof stopEmbeddedServer === "function") {
+          await Promise.resolve(stopEmbeddedServer());
+        }
+      } catch {}
+    },
+  });
+
   createWindow();
+  updateManager.scheduleStartupCheck(5000);
+});
+
+ipcMain.handle("updater:get-state", async () => {
+  return updateManager ? updateManager.getState() : null;
+});
+
+ipcMain.handle("updater:check", async () => {
+  if (!updateManager) return null;
+  return await updateManager.checkForUpdates({ manual: true });
+});
+
+ipcMain.handle("updater:download", async () => {
+  if (!updateManager) return { ok: false, error: "Updater is not initialized." };
+  return await updateManager.downloadUpdate();
+});
+
+ipcMain.handle("updater:install", async () => {
+  if (!updateManager) return { ok: false, error: "Updater is not initialized." };
+  return await updateManager.installUpdate();
+});
+
+ipcMain.handle("updater:dismiss", async () => {
+  if (!updateManager) return null;
+  return updateManager.dismissNotification();
+});
+
+ipcMain.handle("updater:open-release-notes", async (_event, rawUrl) => {
+  const target = isValidReleaseNotesUrl(rawUrl) ? String(rawUrl) : RELEASES_BASE_URL;
+  await shell.openExternal(target);
+  return { ok: true };
 });
 
 const pendingCookieTokens = new Map();

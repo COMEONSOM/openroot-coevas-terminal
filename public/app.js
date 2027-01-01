@@ -1959,22 +1959,32 @@ function switchSettingsTab(tab) {
   const genTab  = document.getElementById("settingsTabGeneral");
   const appTab  = document.getElementById("settingsTabAppearance");
   const cookTab = document.getElementById("settingsTabCookies");
+  const updTab  = document.getElementById("settingsTabUpdates");
   const titleEl = document.getElementById("settingsSectionTitle");
   const descEl  = document.getElementById("settingsSectionDesc");
 
   if (genTab)  genTab.style.display  = tab === "general" ? "flex" : "none";
   if (appTab)  appTab.style.display  = tab === "appearance" ? "flex" : "none";
   if (cookTab) cookTab.style.display = tab === "cookies" ? "flex" : "none";
+  if (updTab)  updTab.style.display  = tab === "updates" ? "flex" : "none";
 
   if (titleEl) {
-    titleEl.textContent = tab === "general" ? "GENERAL — APPLICATION MENU" : tab === "appearance" ? "APPEARANCE" : "COOKIES & ACCOUNTS";
+    titleEl.textContent = tab === "general"
+      ? "GENERAL — APPLICATION MENU"
+      : tab === "appearance"
+        ? "APPEARANCE"
+        : tab === "updates"
+          ? "APPLICATION UPDATES"
+          : "COOKIES & ACCOUNTS";
   }
   if (descEl) {
     descEl.textContent = tab === "general"
       ? "File, Edit, View, and Window commands migrated from the native application menu."
       : tab === "appearance"
         ? "Choose a color theme for Coevas Terminal. Changes apply immediately and persist across restarts."
-        : "Import exported Netscape or JSON cookies for YouTube or shared social platforms. Cookie values are never displayed.";
+        : tab === "updates"
+          ? "Check for official GitHub Releases, download updates with your approval, and restart to install."
+          : "Import exported Netscape or JSON cookies for YouTube or shared social platforms. Cookie values are never displayed.";
   }
 
   document.querySelectorAll(".settings-nav-btn").forEach((b) => {
@@ -1982,6 +1992,7 @@ function switchSettingsTab(tab) {
   });
 
   if (tab === "cookies") refreshCookieSettingsStatus();
+  if (tab === "updates") refreshUpdaterUI();
 }
 
 document.querySelectorAll('[data-app-cmd="new-download"]').forEach((b) => {
@@ -2020,8 +2031,229 @@ document.querySelectorAll(".settings-nav-btn").forEach((b) => {
 document.getElementById("openSettingsBtn")?.addEventListener("click", () => {
   renderThemeGalleries();
   refreshCookieSettingsStatus();
+  refreshUpdaterUI();
   settingsModal?.classList.add("open");
 });
+
+/* =====================================================
+   APPLICATION UPDATES (GITHUB RELEASES / NSIS)
+===================================================== */
+let latestUpdateState = null;
+
+function formatUpdateProgressText(progress) {
+  if (!progress) return "0%";
+  const pct = Math.round(progress.percent || 0);
+  const transferred = progress.transferred ? formatBytes(progress.transferred) : null;
+  const total = progress.total ? formatBytes(progress.total) : null;
+  const speed = progress.bytesPerSecond ? `${formatBytes(progress.bytesPerSecond)}/s` : null;
+  const parts = [`${pct}%`];
+  if (transferred && total) parts.push(`${transferred} / ${total}`);
+  if (speed) parts.push(speed);
+  return parts.join(" · ");
+}
+
+function renderUpdateState(state) {
+  latestUpdateState = state;
+  const banner = document.getElementById("updateBanner");
+  const bannerBadge = document.getElementById("updateBannerBadge");
+  const bannerTitle = document.getElementById("updateBannerTitle");
+  const bannerDesc = document.getElementById("updateBannerDesc");
+  const bannerProgWrap = document.getElementById("updateBannerProgressWrap");
+  const bannerProgFill = document.getElementById("updateBannerProgressFill");
+  const bannerProgText = document.getElementById("updateBannerProgressText");
+  const bannerNotesBtn = document.getElementById("updateBannerNotesBtn");
+  const bannerPrimaryBtn = document.getElementById("updateBannerPrimaryBtn");
+  const bannerLaterBtn = document.getElementById("updateBannerLaterBtn");
+
+  const setBadge = document.getElementById("updateSettingsBadge");
+  const setInstalled = document.getElementById("updateInstalledVersion");
+  const setLatest = document.getElementById("updateLatestVersion");
+  const setStatusEl = document.getElementById("updateStatusText");
+  const setChannelDesc = document.getElementById("updateSettingsChannelDesc");
+  const setProgWrap = document.getElementById("updateSettingsProgressWrap");
+  const setProgFill = document.getElementById("updateSettingsProgressFill");
+  const setProgMeta = document.getElementById("updateSettingsProgressMeta");
+  const checkBtn = document.getElementById("checkUpdatesBtn");
+  const setNotesBtn = document.getElementById("settingsReleaseNotesBtn");
+  const setDlBtn = document.getElementById("settingsDownloadUpdateBtn");
+  const setInstBtn = document.getElementById("settingsInstallUpdateBtn");
+
+  if (!state) return;
+
+  // Settings tab rendering
+  if (setInstalled) setInstalled.textContent = state.currentVersion ? `v${state.currentVersion}` : "—";
+  if (setLatest) setLatest.textContent = state.latestVersion ? `v${state.latestVersion}` : (state.status === "not-available" && state.currentVersion ? `v${state.currentVersion}` : "—");
+  if (setChannelDesc) {
+    setChannelDesc.textContent = state.channel === "msix-store"
+      ? "Microsoft Store (MSIX) installation — updates are managed automatically by Microsoft Store."
+      : state.channel === "development"
+        ? "Development mode — automatic GitHub update checks are disabled."
+        : "Packaged NSIS installation — updates are delivered from official GitHub Releases.";
+  }
+
+  if (setBadge) {
+    setBadge.classList.remove("info", "success", "error");
+    if (state.status === "downloaded" || state.status === "not-available") setBadge.classList.add("success");
+    else if (state.status === "error") setBadge.classList.add("error");
+    else setBadge.classList.add("info");
+    setBadge.textContent = state.status === "not-available" ? "UP TO DATE"
+      : state.status === "available" ? "UPDATE AVAILABLE"
+      : state.status === "downloading" ? "DOWNLOADING"
+      : state.status === "downloaded" ? "READY TO INSTALL"
+      : state.status === "checking" ? "CHECKING"
+      : state.status === "error" ? "ERROR"
+      : state.channel === "msix-store" ? "STORE MANAGED"
+      : "IDLE";
+  }
+
+  if (setStatusEl) {
+    setStatusEl.textContent = !state.eligible
+      ? (state.reason || "Updates are unavailable in this build.")
+      : state.status === "checking" ? "Checking GitHub Releases for updates…"
+      : state.status === "available" ? `Version v${state.latestVersion} is available.`
+      : state.status === "downloading" ? `Downloading v${state.latestVersion}…`
+      : state.status === "downloaded" ? `Version v${state.latestVersion} is ready to install.`
+      : state.status === "not-available" ? "You're already using the latest version."
+      : state.status === "error" ? (state.error || "Update check failed.")
+      : "Ready to check for updates.";
+  }
+
+  if (setProgWrap && setProgFill && setProgMeta) {
+    const showProg = state.status === "downloading";
+    setProgWrap.style.display = showProg ? "flex" : "none";
+    if (showProg) {
+      const pct = Math.round(state.progress?.percent || 0);
+      setProgFill.style.width = `${pct}%`;
+      setProgMeta.textContent = formatUpdateProgressText(state.progress);
+    }
+  }
+
+  if (checkBtn) checkBtn.disabled = !state.eligible || state.status === "checking" || state.status === "downloading";
+  if (setNotesBtn) setNotesBtn.style.display = (state.status === "available" || state.status === "downloaded") ? "inline-flex" : "none";
+  if (setDlBtn) setDlBtn.style.display = (state.eligible && (state.status === "available" || (state.status === "error" && state.latestVersion))) ? "inline-flex" : "none";
+  if (setInstBtn) setInstBtn.style.display = (state.eligible && state.status === "downloaded") ? "inline-flex" : "none";
+
+  // Top notification banner rendering
+  if (!banner) return;
+  const showBanner = state.eligible && !state.dismissed && (
+    state.status === "available" ||
+    state.status === "downloading" ||
+    state.status === "downloaded" ||
+    (state.status === "error" && Boolean(state.latestVersion))
+  );
+  banner.style.display = showBanner ? "flex" : "none";
+  if (!showBanner) return;
+
+  if (bannerBadge) {
+    bannerBadge.classList.remove("info", "success", "error");
+    bannerBadge.classList.add(state.status === "downloaded" ? "success" : state.status === "error" ? "error" : "info");
+    bannerBadge.textContent = state.status === "downloaded" ? "READY" : state.status === "downloading" ? "DOWNLOADING" : state.status === "error" ? "ERROR" : "UPDATE";
+  }
+
+  if (bannerTitle && bannerDesc) {
+    if (state.status === "available") {
+      bannerTitle.textContent = `New Update Available (v${state.latestVersion})`;
+      bannerDesc.textContent = `Installed: v${state.currentVersion} · A new version of Coevas Terminal is available.`;
+    } else if (state.status === "downloading") {
+      bannerTitle.textContent = `Downloading Update v${state.latestVersion}`;
+      bannerDesc.textContent = "Downloading installer in the background…";
+    } else if (state.status === "downloaded") {
+      bannerTitle.textContent = `Update Ready to Install (v${state.latestVersion})`;
+      bannerDesc.textContent = "Restart Coevas Terminal to install the update. Your settings and cookies will be preserved.";
+    } else if (state.status === "error") {
+      bannerTitle.textContent = "Update Download Failed";
+      bannerDesc.textContent = state.error || "Update download failed. You can retry.";
+    }
+  }
+
+  if (bannerProgWrap && bannerProgFill && bannerProgText) {
+    const showProg = state.status === "downloading";
+    bannerProgWrap.style.display = showProg ? "flex" : "none";
+    if (showProg) {
+      bannerProgFill.style.width = `${Math.round(state.progress?.percent || 0)}%`;
+      bannerProgText.textContent = formatUpdateProgressText(state.progress);
+    }
+  }
+
+  if (bannerNotesBtn) bannerNotesBtn.style.display = (state.status === "available" || state.status === "downloaded") ? "inline-flex" : "none";
+  if (bannerPrimaryBtn) {
+    if (state.status === "available" || state.status === "error") {
+      bannerPrimaryBtn.textContent = state.status === "error" ? "RETRY DOWNLOAD" : "DOWNLOAD UPDATE";
+      bannerPrimaryBtn.style.display = "inline-flex";
+    } else if (state.status === "downloaded") {
+      bannerPrimaryBtn.textContent = "RESTART & INSTALL";
+      bannerPrimaryBtn.style.display = "inline-flex";
+    } else {
+      bannerPrimaryBtn.style.display = "none";
+    }
+  }
+  if (bannerLaterBtn) {
+    bannerLaterBtn.textContent = state.status === "error" ? "DISMISS" : "LATER";
+    bannerLaterBtn.style.display = state.status === "downloading" ? "none" : "inline-flex";
+  }
+}
+
+async function refreshUpdaterUI() {
+  if (typeof window.electron?.getUpdateState !== "function") return;
+  try {
+    const st = await window.electron.getUpdateState();
+    if (st) renderUpdateState(st);
+  } catch {}
+}
+
+document.getElementById("checkUpdatesBtn")?.addEventListener("click", async () => {
+  if (typeof window.electron?.checkForUpdates !== "function") return;
+  const st = await window.electron.checkForUpdates();
+  if (st) renderUpdateState(st);
+});
+
+const triggerUpdateDownload = async () => {
+  if (typeof window.electron?.downloadUpdate !== "function") return;
+  const res = await window.electron.downloadUpdate();
+  if (res?.state) renderUpdateState(res.state);
+};
+
+const triggerUpdateInstall = async () => {
+  if (typeof window.electron?.installUpdate !== "function") return;
+  await window.electron.installUpdate();
+};
+
+const triggerOpenReleaseNotes = async () => {
+  if (typeof window.electron?.openReleaseNotes !== "function") return;
+  await window.electron.openReleaseNotes(latestUpdateState?.releaseNotesUrl || "");
+};
+
+document.getElementById("settingsDownloadUpdateBtn")?.addEventListener("click", triggerUpdateDownload);
+document.getElementById("settingsInstallUpdateBtn")?.addEventListener("click", triggerUpdateInstall);
+document.getElementById("settingsReleaseNotesBtn")?.addEventListener("click", triggerOpenReleaseNotes);
+document.getElementById("updateBannerNotesBtn")?.addEventListener("click", triggerOpenReleaseNotes);
+
+document.getElementById("updateBannerPrimaryBtn")?.addEventListener("click", async () => {
+  if (latestUpdateState?.status === "downloaded") {
+    await triggerUpdateInstall();
+  } else {
+    await triggerUpdateDownload();
+  }
+});
+
+document.getElementById("updateBannerLaterBtn")?.addEventListener("click", async () => {
+  if (typeof window.electron?.dismissUpdateNotification === "function") {
+    const st = await window.electron.dismissUpdateNotification();
+    if (st) renderUpdateState(st);
+  }
+});
+
+if (typeof window.electron?.onUpdateStatus === "function") {
+  window.electron.onUpdateStatus((st) => renderUpdateState(st));
+}
+if (typeof window.electron?.onUpdateProgress === "function") {
+  window.electron.onUpdateProgress((progress) => {
+    if (latestUpdateState) {
+      renderUpdateState({ ...latestUpdateState, status: "downloading", progress });
+    }
+  });
+}
+refreshUpdaterUI();
 
 document.getElementById("closeSettingsBtn")?.addEventListener("click", () => {
   settingsModal?.classList.remove("open");

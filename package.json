@@ -1,6 +1,6 @@
 {
   "name": "coevas-panel-openroot",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "description": "Coevas Terminal — 8K Media Downloader by Openroot Systems",
   "author": {
     "name": "Openroot Systems",
@@ -29,7 +29,16 @@
     "appId": "com.openroot.coevas",
     "productName": "Coevas Terminal",
     "copyright": "© 2026 Openroot Systems. All rights reserved.",
-    "buildVersion": "1.10.0",
+    "buildVersion": "1.11.0",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "COMEONSOM",
+        "repo": "openroot-coevas-terminal",
+        "releaseType": "release",
+        "channel": "latest"
+      }
+    ],
     "asar": true,
     "asarUnpack": [
       "server/bin/**/*",
@@ -103,6 +112,7 @@
     }
   },
   "dependencies": {
-    "archiver": "^7.0.1"
+    "archiver": "^7.0.1",
+    "electron-updater": "^6.8.11"
   }
 }

@@ -1,8 +1,8 @@
 {
-  "latestVersion": "1.10.0",
-  "minimumRequiredVersion": "1.10.0",
+  "latestVersion": "1.11.0",
+  "minimumRequiredVersion": "1.11.0",
   "forceUpdate": true,
-  "downloadUrl": "https://github.com/COMEONSOM/openroot-web/releases/download/v1.10.0/CoevasTerminalSetup-1.10.0.exe",
+  "downloadUrl": "https://github.com/COMEONSOM/openroot-web/releases/download/v1.11.0/CoevasTerminalSetup-1.11.0.exe",
   "title": "Update Available",
-  "notes": "New version (v1.10.0) available with automatic update system."
+  "notes": "New version (v1.11.0) available with automatic update system."
 }
